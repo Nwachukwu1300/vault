@@ -4,10 +4,13 @@ mod embedding;
 mod extract;
 mod indexer;
 mod models;
+#[cfg(test)]
+mod test_pdf;
 mod transcription;
 
 use database::{get_database_path, VectorDatabase};
 use embedding::Embedder;
+pub use extract::{pdf_helper_main, PDF_HELPER_ARG};
 use indexer::{Indexer, IndexingProgress};
 use serde::{Deserialize, Serialize};
 use std::fs;

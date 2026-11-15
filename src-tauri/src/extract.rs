@@ -8,10 +8,15 @@ use quick_xml::events::Event;
 use quick_xml::Reader;
 use std::io::Read;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 /// shortcut: pdf-extract reads the whole file into memory, so huge PDFs are
 /// skipped; switch to pdfium-render (streams pages) if they matter.
 const MAX_PDF_BYTES: u64 = 200 * 1024 * 1024;
+/// A PDF that takes longer than this is treated as hostile or broken.
+const PDF_TIMEOUT: Duration = Duration::from_secs(60);
+/// Argument that makes the app binary act as the one-shot PDF helper.
+pub const PDF_HELPER_ARG: &str = "--extract-pdf";
 
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct Segment {
@@ -44,21 +49,17 @@ pub async fn extract(path: &Path, kind: Priority) -> Result<Extracted, String> {
                 .collect();
             Ok(Extracted { segments, needs_ocr: false })
         }
+        Priority::Document if extension(path) == "pdf" => pdf_pages(path).await,
         Priority::Document => {
             let p: PathBuf = path.to_path_buf();
             tokio::task::spawn_blocking(move || extract_document(&p))
                 .await
-                // pdf-extract panics on some malformed PDFs; the blocking
-                // task contains the panic, so the file fails, not the app.
                 .map_err(|_| "Unreadable document (parser crashed)".to_string())?
         }
     }
 }
 
 fn extract_document(path: &Path) -> Result<Extracted, String> {
-    if extension(path) == "pdf" {
-        return pdf_pages(path);
-    }
     let text = document_text(path)?;
     let segments = if text.trim().is_empty() {
         Vec::new()
@@ -68,12 +69,22 @@ fn extract_document(path: &Path) -> Result<Extracted, String> {
     Ok(Extracted { segments, needs_ocr: false })
 }
 
-fn pdf_pages(path: &Path) -> Result<Extracted, String> {
+async fn pdf_pages(path: &Path) -> Result<Extracted, String> {
     let size = std::fs::metadata(path).map_err(|e| format!("Failed to read file: {e}"))?.len();
     if size > MAX_PDF_BYTES {
         return Err(format!("PDF too large to index ({} MB)", size / 1_000_000));
     }
-    let pages = pdf_extract::extract_text_by_pages(path).map_err(|e| format!("Unreadable PDF: {e}"))?;
+    // Unit tests run inside the test harness binary, which can't act as the
+    // helper; the helper itself is covered by tests/pdf_helper.rs.
+    let pages = if cfg!(test) {
+        let p = path.to_path_buf();
+        tokio::task::spawn_blocking(move || pdf_extract::extract_text_by_pages(&p).map_err(|e| e.to_string()))
+            .await
+            .map_err(|_| "Unreadable PDF (parser crashed)".to_string())?
+            .map_err(|e| format!("Unreadable PDF: {e}"))?
+    } else {
+        pdf_pages_in_helper(path).await?
+    };
     let mut out = Extracted::default();
     for (i, text) in pages.into_iter().enumerate() {
         if text.trim().is_empty() {
@@ -90,6 +101,54 @@ fn extension(path: &Path) -> String {
         .and_then(|e| e.to_str())
         .map(str::to_lowercase)
         .unwrap_or_default()
+}
+
+/// PDFs come from anywhere (downloads, email), and pdf-extract can loop,
+/// overflow its stack or balloon on a crafted file. Parsing in a child
+/// process means a bad PDF fails that one file: a crash or hang kills the
+/// child, never the app.
+/// shortcut: no memory cap (macOS ignores RLIMIT_AS); a memory bomb is only
+/// stopped by the timeout or the OS. Add a byte budget if that shows up.
+async fn pdf_pages_in_helper(path: &Path) -> Result<Vec<String>, String> {
+    let exe = std::env::current_exe().map_err(|e| format!("Can't find app binary: {e}"))?;
+    let child = tokio::process::Command::new(exe)
+        .arg(PDF_HELPER_ARG)
+        .arg(path)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        // Dropping the child on timeout kills it.
+        .kill_on_drop(true)
+        .spawn()
+        .map_err(|e| format!("Failed to start PDF reader: {e}"))?;
+    let out = tokio::time::timeout(PDF_TIMEOUT, child.wait_with_output())
+        .await
+        .map_err(|_| "PDF took too long to read".to_string())?
+        .map_err(|e| format!("PDF reader failed: {e}"))?;
+    if !out.status.success() {
+        let msg = String::from_utf8_lossy(&out.stderr);
+        let msg = msg.lines().last().unwrap_or("parser crashed");
+        return Err(format!("Unreadable PDF: {msg}"));
+    }
+    serde_json::from_slice(&out.stdout).map_err(|e| format!("Bad PDF reader output: {e}"))
+}
+
+/// Body of the helper process: print the PDF's pages as a JSON array of
+/// strings and return the exit code.
+pub fn pdf_helper_main(path: &Path) -> i32 {
+    match pdf_extract::extract_text_by_pages(path) {
+        Ok(pages) => match serde_json::to_writer(std::io::stdout().lock(), &pages) {
+            Ok(()) => 0,
+            Err(e) => {
+                eprintln!("{e}");
+                1
+            }
+        },
+        Err(e) => {
+            eprintln!("{e}");
+            1
+        }
+    }
 }
 
 /// Whole-document text for txt, md and docx.
@@ -150,48 +209,9 @@ fn docx_xml_text(xml: &str) -> Result<String, String> {
 }
 
 #[cfg(test)]
-pub mod tests {
+mod tests {
     use super::*;
-
-    /// Hand-written minimal PDF: one Helvetica text line per page, with a
-    /// correct xref table. An empty string makes a page with no text layer.
-    pub fn write_test_pdf(path: &Path, pages: &[&str]) {
-        let n = pages.len();
-        // Objects: 1 catalog, 2 pages, 3 font, then (page, content) pairs.
-        let mut objs: Vec<String> = vec![
-            "<< /Type /Catalog /Pages 2 0 R >>".into(),
-            format!(
-                "<< /Type /Pages /Kids [{}] /Count {n} >>",
-                (0..n).map(|i| format!("{} 0 R", 4 + i * 2)).collect::<Vec<_>>().join(" ")
-            ),
-            "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".into(),
-        ];
-        for (i, text) in pages.iter().enumerate() {
-            objs.push(format!(
-                "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 3 0 R >> >> /Contents {} 0 R >>",
-                5 + i * 2
-            ));
-            let stream = if text.is_empty() {
-                String::new()
-            } else {
-                format!("BT /F1 12 Tf 72 720 Td ({text}) Tj ET")
-            };
-            objs.push(format!("<< /Length {} >>\nstream\n{stream}\nendstream", stream.len()));
-        }
-        let mut pdf = String::from("%PDF-1.4\n");
-        let mut offsets = Vec::new();
-        for (i, o) in objs.iter().enumerate() {
-            offsets.push(pdf.len());
-            pdf.push_str(&format!("{} 0 obj\n{o}\nendobj\n", i + 1));
-        }
-        let xref = pdf.len();
-        pdf.push_str(&format!("xref\n0 {}\n0000000000 65535 f \n", objs.len() + 1));
-        for off in offsets {
-            pdf.push_str(&format!("{off:010} 00000 n \n"));
-        }
-        pdf.push_str(&format!("trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n", objs.len() + 1));
-        std::fs::write(path, pdf).unwrap();
-    }
+    use crate::test_pdf::write_test_pdf;
 
     fn words(e: &Extracted) -> Vec<(Option<u32>, String)> {
         e.segments
