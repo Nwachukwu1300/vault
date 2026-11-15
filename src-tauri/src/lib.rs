@@ -22,7 +22,7 @@ use tokio::sync::{OnceCell, RwLock};
 use walkdir::WalkDir;
 
 /// Bump whenever the on-disk index layout changes; older indexes are wiped and rebuilt.
-const SCHEMA_VERSION: u32 = 2;
+const SCHEMA_VERSION: u32 = 3;
 
 #[derive(Debug, Serialize, Deserialize, Clone)]
 pub struct AppConfig {

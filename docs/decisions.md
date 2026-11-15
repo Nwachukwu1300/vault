@@ -43,3 +43,11 @@ Short records of choices made during the local first rework. Newest at the botto
 - **Chunks:** about 450 tokens, measured with the embedding model's own tokenizer, with 15% overlap. Text is split at paragraphs first, then sentences, then words, so a chunk never cuts a sentence unless the sentence alone is too long. Each chunk keeps its first page, and the timestamps from its first to its last segment.
 - **Until Phase 6:** the indexer embeds only the first chunk per file, because the old one-row-per-file table can't hold more.
 - **Build:** dependencies are compiled without debug info (`[profile.dev.package."*"] debug = false`). With it, the debug cache reached 25 GB, and linking stalled for 20+ minutes on a USB drive.
+
+## Two-table index (Phase 6)
+
+- **`files`:** one row per file, holding size, mtime, SHA256 content hash, status (`indexed`/`failed`) and the error. Failed files are kept, so they can be shown later and aren't retried until the file changes. **`chunks`:** one row per chunk, with its text, page, timestamps and a 768-dim vector. An image is a single chunk with empty text and its image vector.
+- **Skip rules:** a file is skipped if its mtime is unchanged. If the mtime changed but the hash didn't, only the mtime is updated (`touch`).
+- **Writes:** each file deletes its old chunks, adds the new ones in one batch, then upserts its `files` row (`merge_insert` on `file_path`). Chunks are written first, so a crash in between just redoes the file next run.
+- **Instead of a 64-chunk write buffer:** each file is one write, and after every indexing run `finish_batch` compacts the tables (`optimize`) and rebuilds the full-text indexes on `chunks.text` and `files.file_name`. That gets the same end state, few large fragments, without carrying a cross-file buffer that a stop or crash could lose.
+- **Filters:** every SQL filter value goes through `sql_str()`, which doubles single quotes. Tested with quotes, accents and CJK characters in paths.

@@ -3,7 +3,7 @@
 //! This module manages the file indexing queue with priority-based processing.
 //! Files are processed in order: Documents first, then Images, then Audio/Video.
 
-use crate::database::{FileRecord, VectorDatabase};
+use crate::database::{file_id, ChunkRow, FileRow, VectorDatabase, STATUS_FAILED, STATUS_INDEXED};
 use crate::embedding::Embedder;
 use crate::chunker::{chunk, TARGET_TOKENS};
 use crate::extract::extract;
@@ -266,6 +266,9 @@ impl Indexer {
                         let _ = progress_tx.send(progress_clone).await;
                     }
                     Ok(IndexerCommand::Stop) => {
+                        if let Err(e) = database.finish_batch().await {
+                            eprintln!("Failed to finalize index: {e}");
+                        }
                         let mut p = progress.write().await;
                         p.is_indexing = false;
                         let progress_clone = p.clone();
@@ -326,7 +329,11 @@ impl Indexer {
                         let _ = progress_tx.send(progress_clone).await;
                     }
                     None => {
-                        // Queue is empty, indexing complete
+                        // Queue is empty: compact and rebuild text indexes
+                        // so search sees everything just added.
+                        if let Err(e) = database.finish_batch().await {
+                            eprintln!("Failed to finalize index: {e}");
+                        }
                         let progress_clone = {
                             let mut p = progress.write().await;
                             p.is_indexing = false;
@@ -378,44 +385,68 @@ impl Indexer {
     }
 }
 
-/// Process a single file through the appropriate pipeline
+/// Chunks embedded per model call; bigger batches pad more for little gain on CPU.
+const EMBED_BATCH: usize = 16;
+
+/// Index one file. Unchanged files are skipped; a file whose bytes didn't
+/// change but whose mtime did only gets its mtime updated. Failures are
+/// recorded on the file's row so they show up later and aren't retried
+/// until the file changes.
 async fn process_file(
     file: &QueuedFile,
     embedder: &Arc<Embedder>,
     database: &VectorDatabase,
 ) -> Result<(), String> {
     let path = &file.path;
-
-    // Check if file still exists
-    if !path.exists() {
-        return Err("File no longer exists".to_string());
-    }
-
-    // Get file metadata
-    let metadata = std::fs::metadata(path)
-        .map_err(|e| format!("Failed to read metadata: {}", e))?;
-
+    let path_str = path.to_string_lossy().into_owned();
+    let metadata = std::fs::metadata(path).map_err(|e| format!("Failed to read metadata: {e}"))?;
     let last_modified = metadata
         .modified()
-        .map(|t| t.duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as i64)
-        .unwrap_or_else(|_| Utc::now().timestamp_millis());
+        .ok()
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or_else(|| Utc::now().timestamp_millis());
 
-    // Check if file is already indexed with same modification time
-    if let Ok(Some(existing_modified)) = database.get_last_modified(path.to_str().unwrap()).await {
-        if existing_modified == last_modified {
-            return Ok(()); // Already up to date
+    let existing = database.get_file(&path_str).await?;
+    if existing.as_ref().is_some_and(|e| e.last_modified == last_modified) {
+        return Ok(());
+    }
+    let content_hash = hash_file(path).await?;
+    if let Some(e) = &existing {
+        if e.content_hash == content_hash && e.status == STATUS_INDEXED {
+            return database.touch(&e.file_id, last_modified).await;
         }
     }
 
-    let file_name = path
-        .file_name()
-        .and_then(|n| n.to_str())
-        .unwrap_or("unknown")
-        .to_string();
+    let file_name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    let mut row = FileRow {
+        file_id: file_id(&path_str),
+        file_path: path_str,
+        file_name: file_name.clone(),
+        file_type: file.file_type.clone(),
+        extension: path.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default(),
+        size_bytes: metadata.len() as i64,
+        last_modified,
+        content_hash,
+        indexed_at: Utc::now().timestamp_millis(),
+        status: STATUS_INDEXED.into(),
+        error: None,
+    };
 
-    // Position-tagged text first (extraction or transcription), then chunk
-    // and embed on a blocking thread so inference never stalls the runtime.
-    let extracted = extract(path, file.priority).await?;
+    match embed_file(file, &file_name, embedder).await {
+        Ok(chunks) => database.replace_file(&row, &chunks).await,
+        Err(e) => {
+            row.status = STATUS_FAILED.into();
+            row.error = Some(e.clone());
+            database.replace_file(&row, &[]).await?;
+            Err(e)
+        }
+    }
+}
+
+/// Extract, chunk and embed. Images become a single chunk with no text.
+async fn embed_file(file: &QueuedFile, file_name: &str, embedder: &Arc<Embedder>) -> Result<Vec<ChunkRow>, String> {
+    let extracted = extract(&file.path, file.priority).await?;
     let is_image = file.priority == Priority::Image;
     if extracted.segments.is_empty() && !is_image {
         return Err(match file.priority {
@@ -424,41 +455,54 @@ async fn process_file(
             _ => "No text found".into(),
         });
     }
-    let transcript = extracted.segments.iter().map(|s| s.text.as_str()).collect::<Vec<_>>().join(" ");
 
     let embedder = embedder.clone();
-    let p = path.clone();
-    let title = file_name.clone();
-    let vector = tokio::task::spawn_blocking(move || {
+    let path = file.path.clone();
+    let title = file_name.to_string();
+    // Inference is CPU-bound; keep it off the async runtime.
+    tokio::task::spawn_blocking(move || {
         if is_image {
-            return embedder.embed_image(&p);
+            let vector = embedder.embed_image(&path)?;
+            return Ok(vec![ChunkRow {
+                chunk_index: 0,
+                text: String::new(),
+                page: None,
+                start_ms: None,
+                end_ms: None,
+                vector,
+            }]);
         }
         let chunks = chunk(&extracted.segments, &|t| embedder.count_tokens(t), TARGET_TOKENS);
-        // shortcut: only the first chunk is embedded until Phase 6 adds a
-        // chunks table with one row (and vector) per chunk.
-        embedder
-            .embed_documents(&[(Some(title.as_str()), chunks[0].text.as_str())])
-            .map(|mut v| v.remove(0))
+        let mut rows = Vec::with_capacity(chunks.len());
+        for batch in chunks.chunks(EMBED_BATCH) {
+            let docs: Vec<(Option<&str>, &str)> = batch.iter().map(|c| (Some(title.as_str()), c.text.as_str())).collect();
+            let vectors = embedder.embed_documents(&docs)?;
+            rows.extend(batch.iter().zip(vectors).map(|(c, vector)| ChunkRow {
+                chunk_index: c.index,
+                text: c.text.clone(),
+                page: c.page,
+                start_ms: c.start_ms,
+                end_ms: c.end_ms,
+                vector,
+            }));
+        }
+        Ok(rows)
     })
     .await
-    .map_err(|e| e.to_string())??;
+    .map_err(|e| format!("Indexing task failed: {e}"))?
+}
 
-    // Create the record
-    let record = FileRecord {
-        file_path: path.to_str().unwrap().to_string(),
-        file_name,
-        file_type: file.file_type.clone(),
-        last_modified,
-        transcript,
-        vector,
-    };
-
-    // Insert or update in database
-    if database.exists(path.to_str().unwrap()).await? {
-        database.update(record).await
-    } else {
-        database.insert(record).await
-    }
+async fn hash_file(path: &Path) -> Result<String, String> {
+    let path = path.to_path_buf();
+    tokio::task::spawn_blocking(move || {
+        use sha2::{Digest, Sha256};
+        let mut f = std::fs::File::open(&path).map_err(|e| format!("Failed to open file: {e}"))?;
+        let mut hasher = Sha256::new();
+        std::io::copy(&mut f, &mut hasher).map_err(|e| format!("Failed to read file: {e}"))?;
+        Ok(format!("{:x}", hasher.finalize()))
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 /// Categorize a file and return its priority and type
