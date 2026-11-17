@@ -40,7 +40,7 @@ Short records of choices made during the local first rework. Newest at the botto
 ## Extraction and chunking (Phase 5)
 
 - **PDF text:** `pdf-extract 0.12`, one segment per page so results can say "page 4". A page with no text layer marks the file `needs_ocr` (OCR comes later). It runs on a blocking thread, so a parser panic on a malformed PDF fails that file instead of crashing the app. PDFs over 200 MB are skipped, because pdf-extract loads the whole file into memory.
-- **Chunks:** about 450 tokens, measured with the embedding model's own tokenizer, with 15% overlap. Text is split at paragraphs first, then sentences, then words, so a chunk never cuts a sentence unless the sentence alone is too long. Each chunk keeps its first page, and the timestamps from its first to its last segment.
+- **Chunks:** about 450 tokens, measured with the embedding model's own tokenizer, with 15% overlap. Text is split at paragraphs first, then sentences, then words, so a chunk never cuts a sentence unless the sentence alone is too long. A chunk never spans two PDF pages, so a hit always reports the right page; this was caught by the end-to-end test, where two short pages merged and a page-2 match said page 1. Transcript chunks do span segments, and keep the timestamps from their first to their last segment.
 - **Until Phase 6:** the indexer embeds only the first chunk per file, because the old one-row-per-file table can't hold more.
 - **Build:** dependencies are compiled without debug info (`[profile.dev.package."*"] debug = false`). With it, the debug cache reached 25 GB, and linking stalled for 20+ minutes on a USB drive.
 

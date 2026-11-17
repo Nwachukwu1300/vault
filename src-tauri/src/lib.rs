@@ -4,6 +4,7 @@ mod embedding;
 mod extract;
 mod indexer;
 mod models;
+mod search;
 #[cfg(test)]
 mod test_pdf;
 mod transcription;
@@ -404,7 +405,48 @@ async fn scan_folders(folders: Vec<String>) -> Result<ScanResult, String> {
     })
 }
 
-/// Initialize the database
+#[tauri::command]
+async fn search(
+    query: String,
+    file_types: Option<Vec<String>>,
+    limit: Option<usize>,
+    state: tauri::State<'_, AppState>,
+) -> Result<Vec<search::SearchResult>, String> {
+    let db = state.database.read().await.clone().ok_or("Database not initialized")?;
+    let embedder = state.embedder().await?;
+    search::search(&db, embedder, &query, file_types.as_deref(), limit.unwrap_or(30).min(200)).await
+}
+
+/// Only paths Vault has indexed may be opened, so the frontend can't be
+/// used to launch arbitrary apps or URLs through `open`.
+async fn indexed_path(path: &str, state: &AppState) -> Result<(), String> {
+    let db = state.database.read().await.clone().ok_or("Database not initialized")?;
+    if !std::path::Path::new(path).is_absolute() || db.get_file(path).await?.is_none() {
+        return Err("Not an indexed file".into());
+    }
+    Ok(())
+}
+
+fn run_open(args: &[&str]) -> Result<(), String> {
+    let status = std::process::Command::new("/usr/bin/open")
+        .args(args)
+        .status()
+        .map_err(|e| format!("Failed to run open: {e}"))?;
+    status.success().then_some(()).ok_or_else(|| "Could not open the file".into())
+}
+
+#[tauri::command]
+async fn open_file(path: String, state: tauri::State<'_, AppState>) -> Result<(), String> {
+    indexed_path(&path, &state).await?;
+    run_open(&[&path])
+}
+
+#[tauri::command]
+async fn reveal_in_finder(path: String, state: tauri::State<'_, AppState>) -> Result<(), String> {
+    indexed_path(&path, &state).await?;
+    run_open(&["-R", &path])
+}
+
 #[tauri::command]
 fn get_model_status() -> models::ModelStatus {
     models::status(&models::models_dir(), models::MANIFEST)
@@ -425,6 +467,7 @@ fn cancel_model_download(state: tauri::State<'_, AppState>) {
     state.cancel_download.store(true, Ordering::Relaxed);
 }
 
+/// Initialize the database
 #[tauri::command]
 async fn init_database(state: tauri::State<'_, AppState>) -> Result<(), String> {
     let db_path = get_database_path();
@@ -571,6 +614,9 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             validate_api_key,
+            search,
+            open_file,
+            reveal_in_finder,
             get_model_status,
             download_models,
             cancel_model_download,

@@ -8,7 +8,7 @@ use arrow_array::{
 };
 use arrow_schema::{DataType, Field, Schema, SchemaRef, TimeUnit};
 use futures::TryStreamExt;
-use lancedb::index::scalar::FtsIndexBuilder;
+use lancedb::index::scalar::{FtsIndexBuilder, FullTextSearchQuery};
 use lancedb::index::Index;
 use lancedb::query::{ExecutableQuery, QueryBase, Select};
 use lancedb::table::OptimizeAction;
@@ -59,6 +59,44 @@ pub struct ChunkRow {
     pub end_ms: Option<i64>,
     pub vector: Vec<f32>,
 }
+
+/// LanceDB's guidance: below ~100k rows a flat (brute force) vector scan is
+/// fast enough; above it, build an ANN index.
+const VECTOR_INDEX_MIN_ROWS: usize = 100_000;
+
+/// A chunk returned by keyword or vector search.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ChunkHit {
+    pub file_id: String,
+    pub chunk_index: u32,
+    pub text: String,
+    pub page: Option<u32>,
+    pub start_ms: Option<i64>,
+}
+
+/// File details a search result shows.
+#[derive(Debug, Clone, PartialEq)]
+pub struct FileInfo {
+    pub file_id: String,
+    pub file_path: String,
+    pub file_name: String,
+    pub file_type: String,
+    pub size_bytes: i64,
+    pub last_modified: i64,
+}
+
+/// Escape `%`, `_` and `\` for a LIKE pattern (used with `ESCAPE '\'`).
+fn like_escape(s: &str) -> String {
+    s.chars()
+        .flat_map(|c| match c {
+            '%' | '_' | '\\' => vec!['\\', c],
+            c => vec![c],
+        })
+        .collect()
+}
+
+const FILE_INFO_COLUMNS: [&str; 6] = ["file_id", "file_path", "file_name", "file_type", "size_bytes", "last_modified"];
+const CHUNK_HIT_COLUMNS: [&str; 5] = ["file_id", "chunk_index", "text", "page", "start_ms"];
 
 /// What the indexer needs to decide whether a file must be redone.
 #[derive(Debug, Clone, PartialEq)]
@@ -224,6 +262,65 @@ impl VectorDatabase {
         self.chunks.count_rows(None).await.map_err(err("Failed to count"))
     }
 
+    /// Indexed files whose name contains `query` (case-insensitive).
+    pub async fn search_names(&self, query: &str, limit: usize) -> Result<Vec<FileInfo>, String> {
+        let pattern = sql_str(&format!("%{}%", like_escape(&query.to_lowercase())));
+        let filter = format!(
+            "status = {} AND lower(file_name) LIKE {pattern} ESCAPE '\\'",
+            sql_str(STATUS_INDEXED)
+        );
+        let batches = collect(
+            self.files.query().only_if(filter).select(Select::columns(&FILE_INFO_COLUMNS)).limit(limit),
+        )
+        .await?;
+        file_infos(&batches)
+    }
+
+    /// BM25 keyword search over chunk text. Empty until the first
+    /// `finish_batch` has built the text index.
+    pub async fn search_text(&self, query: &str, limit: usize) -> Result<Vec<ChunkHit>, String> {
+        let indices = self.chunks.list_indices().await.map_err(err("Failed to list indexes"))?;
+        if !indices.iter().any(|i| i.columns.iter().any(|c| c == "text")) {
+            return Ok(Vec::new());
+        }
+        let batches = collect(
+            self.chunks
+                .query()
+                .full_text_search(FullTextSearchQuery::new(query.to_string()))
+                .select(Select::columns(&CHUNK_HIT_COLUMNS))
+                .limit(limit),
+        )
+        .await?;
+        chunk_hits(&batches)
+    }
+
+    /// Nearest chunks to a query vector, closest first.
+    pub async fn search_vector(&self, vector: &[f32], limit: usize) -> Result<Vec<ChunkHit>, String> {
+        let query = self
+            .chunks
+            .query()
+            .nearest_to(vector)
+            .map_err(err("Bad query vector"))?
+            .select(Select::columns(&CHUNK_HIT_COLUMNS))
+            .limit(limit);
+        chunk_hits(&collect(query).await?)
+    }
+
+    pub async fn files_by_id(&self, ids: &[String]) -> Result<Vec<FileInfo>, String> {
+        if ids.is_empty() {
+            return Ok(Vec::new());
+        }
+        let list = ids.iter().map(|i| sql_str(i)).collect::<Vec<_>>().join(", ");
+        let batches = collect(
+            self.files
+                .query()
+                .only_if(format!("file_id IN ({list}) AND status = {}", sql_str(STATUS_INDEXED)))
+                .select(Select::columns(&FILE_INFO_COLUMNS)),
+        )
+        .await?;
+        file_infos(&batches)
+    }
+
     /// After an indexing run: merge the many small writes into larger
     /// fragments, then rebuild the full-text indexes over the new rows.
     pub async fn finish_batch(&self) -> Result<(), String> {
@@ -239,8 +336,75 @@ impl VectorDatabase {
                 .await
                 .map_err(err("Failed to build text index"))?;
         }
+        // optimize() above folds new rows into an existing vector index, so
+        // it only has to be built once.
+        let has_vector_index = self
+            .chunks
+            .list_indices()
+            .await
+            .map_err(err("Failed to list indexes"))?
+            .iter()
+            .any(|i| i.columns.iter().any(|c| c == "vector"));
+        if !has_vector_index && self.count_chunks().await? >= VECTOR_INDEX_MIN_ROWS {
+            self.chunks
+                .create_index(&["vector"], Index::Auto)
+                .execute()
+                .await
+                .map_err(err("Failed to build vector index"))?;
+        }
         Ok(())
     }
+}
+
+async fn collect(query: impl ExecutableQuery) -> Result<Vec<RecordBatch>, String> {
+    query
+        .execute()
+        .await
+        .map_err(err("Search failed"))?
+        .try_collect()
+        .await
+        .map_err(err("Failed to read search results"))
+}
+
+fn file_infos(batches: &[RecordBatch]) -> Result<Vec<FileInfo>, String> {
+    let mut out = Vec::new();
+    for b in batches {
+        let (id, path, name, ty) =
+            (str_col(b, "file_id")?, str_col(b, "file_path")?, str_col(b, "file_name")?, str_col(b, "file_type")?);
+        let size = col::<Int64Array>(b, "size_bytes")?;
+        let mtime = col::<TimestampMillisecondArray>(b, "last_modified")?;
+        for i in 0..b.num_rows() {
+            out.push(FileInfo {
+                file_id: id.value(i).into(),
+                file_path: path.value(i).into(),
+                file_name: name.value(i).into(),
+                file_type: ty.value(i).into(),
+                size_bytes: size.value(i),
+                last_modified: mtime.value(i),
+            });
+        }
+    }
+    Ok(out)
+}
+
+fn chunk_hits(batches: &[RecordBatch]) -> Result<Vec<ChunkHit>, String> {
+    let mut out = Vec::new();
+    for b in batches {
+        let (id, text) = (str_col(b, "file_id")?, str_col(b, "text")?);
+        let index = col::<UInt32Array>(b, "chunk_index")?;
+        let page = col::<UInt32Array>(b, "page")?;
+        let start = col::<Int64Array>(b, "start_ms")?;
+        for i in 0..b.num_rows() {
+            out.push(ChunkHit {
+                file_id: id.value(i).into(),
+                chunk_index: index.value(i),
+                text: text.value(i).into(),
+                page: page.is_valid(i).then(|| page.value(i)),
+                start_ms: start.is_valid(i).then(|| start.value(i)),
+            });
+        }
+    }
+    Ok(out)
 }
 
 pub(crate) fn col<'a, T: 'static>(b: &'a RecordBatch, name: &str) -> Result<&'a T, String> {
@@ -384,6 +548,41 @@ mod tests {
         assert_eq!(db.count().await.unwrap(), 0);
         assert!(!db.exists("/scan.pdf").await.unwrap());
         assert_eq!(db.get_file("/scan.pdf").await.unwrap().unwrap().status, STATUS_FAILED);
+    }
+
+    #[tokio::test]
+    async fn search_queries() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = VectorDatabase::open(dir.path().join("db")).await.unwrap();
+        db.replace_file(&file_row("/d/Q3_budget.md", 1, "a"), &[chunk_row(0, "quarterly budget for lagos"), chunk_row(1, "hiring")])
+            .await
+            .unwrap();
+        db.replace_file(&file_row("/d/Q3xbudget.md", 1, "b"), &[chunk_row(2, "unrelated notes")]).await.unwrap();
+        let mut failed = file_row("/d/budget_scan.pdf", 1, "c");
+        failed.status = STATUS_FAILED.into();
+        db.replace_file(&failed, &[]).await.unwrap();
+
+        // No text index yet: keyword search is empty, not an error.
+        assert!(db.search_text("budget", 10).await.unwrap().is_empty());
+        db.finish_batch().await.unwrap();
+
+        // `_` is literal, not a wildcard; failed files never show up.
+        let names: Vec<String> = db.search_names("q3_", 10).await.unwrap().into_iter().map(|f| f.file_name).collect();
+        assert_eq!(names, vec!["Q3_budget.md"]);
+        assert_eq!(db.search_names("BUDGET", 10).await.unwrap().len(), 2);
+        assert!(db.search_names("it's", 10).await.unwrap().is_empty());
+
+        let hits = db.search_text("lagos", 10).await.unwrap();
+        assert_eq!(hits.len(), 1);
+        assert_eq!((hits[0].file_id.as_str(), hits[0].page), (file_id("/d/Q3_budget.md").as_str(), Some(1)));
+
+        // chunk_row(2) has a one-hot vector at index 2.
+        let mut q = vec![0.0; VECTOR_DIMENSION];
+        q[2] = 1.0;
+        assert_eq!(db.search_vector(&q, 1).await.unwrap()[0].file_id, file_id("/d/Q3xbudget.md"));
+
+        let infos = db.files_by_id(&[file_id("/d/Q3_budget.md"), file_id("/d/budget_scan.pdf")]).await.unwrap();
+        assert_eq!(infos.len(), 1);
     }
 
     #[tokio::test]

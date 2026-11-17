@@ -35,6 +35,13 @@ pub fn chunk(segments: &[Segment], count_tokens: &dyn Fn(&str) -> usize, max_tok
     let mut cur: Vec<usize> = Vec::new();
     let mut cur_tokens = 0;
     for (i, u) in units.iter().enumerate() {
+        // A chunk never spans two pages, so a hit always reports the page
+        // it's really on. Start fresh (no overlap) at each new page.
+        if cur.first().is_some_and(|&j| units[j].seg.page != u.seg.page) {
+            chunks.push(build(&units, &cur, chunks.len() as u32));
+            cur.clear();
+            cur_tokens = 0;
+        }
         if !cur.is_empty() && cur_tokens + u.tokens > max_tokens {
             chunks.push(build(&units, &cur, chunks.len() as u32));
             // Carry trailing units into the next chunk, never the whole
@@ -197,15 +204,30 @@ mod tests {
     }
 
     #[test]
-    fn pages_carry_first_page() {
-        let pages: Vec<Segment> = (1..=3)
+    fn chunks_never_span_pages() {
+        // Short pages that would fit in one chunk still stay apart.
+        let short: Vec<Segment> = ["Revenue summary.", "Zanzibar expansion."]
+            .iter()
+            .enumerate()
+            .map(|(i, t)| Segment { text: (*t).into(), page: Some(i as u32 + 1), ..Default::default() })
+            .collect();
+        let c = chunk(&short, &wc, 450);
+        assert_eq!(c.iter().map(|x| (x.page, x.text.as_str())).collect::<Vec<_>>(), vec![
+            (Some(1), "Revenue summary."),
+            (Some(2), "Zanzibar expansion.")
+        ]);
+
+        let long: Vec<Segment> = (1..=3)
             .map(|p| Segment { text: sentences_text(12), page: Some(p), ..Default::default() })
-            .collect(); // 60 words per page
-        let c = chunk(&pages, &wc, 50);
-        assert_eq!(c.first().unwrap().page, Some(1));
-        assert_eq!(c.last().unwrap().page, Some(3));
-        // Pages never go backwards.
-        assert!(c.windows(2).all(|w| w[0].page <= w[1].page));
+            .collect(); // 60 words per page, more than one chunk each
+        let c = chunk(&long, &wc, 50);
+        for p in 1..=3 {
+            let words: usize = c.iter().filter(|x| x.page == Some(p)).map(|x| wc(&x.text)).sum();
+            assert!(words >= 60, "page {p} lost text");
+        }
+        // Each page's first chunk starts with that page's first sentence (no overlap from the previous page).
+        assert!(c.iter().filter(|x| x.page == Some(2)).next().unwrap().text.starts_with("s0 "));
+        assert_eq!(c.iter().map(|x| x.index).collect::<Vec<_>>(), (0..c.len() as u32).collect::<Vec<_>>());
     }
 
     #[test]
