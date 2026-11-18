@@ -507,6 +507,10 @@ async fn hash_file(path: &Path) -> Result<String, String> {
 
 /// Categorize a file and return its priority and type
 fn categorize_file(path: &Path) -> Option<(Priority, String)> {
+    // Office writes "~$name.docx" lock files while a document is open; they aren't documents.
+    if path.file_name()?.to_str()?.starts_with("~$") {
+        return None;
+    }
     let extension = path.extension()?.to_str()?.to_lowercase();
 
     match extension.as_str() {
@@ -536,4 +540,15 @@ fn should_skip_dir(path: &Path) -> bool {
         }
     }
     false
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn office_lock_files_are_skipped() {
+        assert!(categorize_file(Path::new("/a/~$CV.docx")).is_none());
+        assert!(categorize_file(Path::new("/a/CV.docx")).is_some());
+    }
 }

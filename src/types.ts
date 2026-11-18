@@ -42,3 +42,21 @@ export interface DownloadProgress {
   downloaded_bytes: number;
   total_bytes: number;
 }
+
+/** Mirrors `SearchResult` in src-tauri/src/search.rs. */
+export interface SearchResult {
+  file_path: string;
+  file_name: string;
+  /** File extension, e.g. "pdf". */
+  file_type: string;
+  size_bytes: number;
+  /** Unix milliseconds. */
+  last_modified: number;
+  score: number;
+  /** "filename", "keyword", "semantic", or a mix like "keyword+semantic". */
+  match_kind: string;
+  /** HTML-escaped by the backend, with matches in <mark>; safe to render. */
+  snippet: string;
+  page: number | null;
+  start_ms: number | null;
+}

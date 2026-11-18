@@ -354,6 +354,20 @@ impl VectorDatabase {
         }
         Ok(())
     }
+
+    /// Test setup: many new files in two writes instead of several per file.
+    #[cfg(test)]
+    pub async fn bulk_insert(&self, files: &[(FileRow, Vec<ChunkRow>)]) -> Result<(), String> {
+        let chunks = files.iter().map(|(f, c)| chunks_batch(f, c)).collect::<Result<Vec<_>, _>>()?;
+        self.chunks
+            .add(chunks)
+            .execute()
+            .await
+            .map_err(err("Failed to insert chunks"))?;
+        let rows: Vec<FileRow> = files.iter().map(|(f, _)| f.clone()).collect();
+        self.files.add(files_batch(&rows)?).execute().await.map_err(err("Failed to insert files"))?;
+        Ok(())
+    }
 }
 
 async fn collect(query: impl ExecutableQuery) -> Result<Vec<RecordBatch>, String> {

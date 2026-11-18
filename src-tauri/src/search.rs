@@ -378,6 +378,86 @@ mod tests {
         assert!(r.iter().all(|x| x.file_type == "pdf"));
     }
 
+    /// Phase 7 latency target: under 300ms on a 10,000 file index. 8 chunks
+    /// per file gives 80k chunks, just under VECTOR_INDEX_MIN_ROWS, so the
+    /// vector search is a flat scan: the slowest case. Needs the real model.
+    /// Run with `cargo test --release search_latency -- --ignored --nocapture`.
+    #[tokio::test]
+    #[ignore]
+    async fn search_latency_10k_files() {
+        use crate::database::{file_id, ChunkRow, FileRow, STATUS_INDEXED};
+        use crate::embedding::VECTOR_DIMENSION;
+        use std::time::{Duration, Instant};
+
+        // xorshift: deterministic filler without a rand dependency.
+        let mut seed = 0x9E37_79B9_7F4A_7C15u64;
+        let mut next = move || {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            seed
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let db = Arc::new(VectorDatabase::open(dir.path().join("db")).await.unwrap());
+        let setup = Instant::now();
+        for batch in 0..10 {
+            let files: Vec<(FileRow, Vec<ChunkRow>)> = (batch * 1000..(batch + 1) * 1000)
+                .map(|i| {
+                    let path = format!("/bench/folder{}/note_{i}.md", i % 50);
+                    let file = FileRow {
+                        file_id: file_id(&path),
+                        file_name: format!("note_{i}.md"),
+                        file_path: path,
+                        file_type: "md".into(),
+                        extension: "md".into(),
+                        size_bytes: 4096,
+                        last_modified: 1,
+                        content_hash: i.to_string(),
+                        indexed_at: 1,
+                        status: STATUS_INDEXED.into(),
+                        error: None,
+                    };
+                    let chunks = (0..8)
+                        .map(|c| {
+                            // ~300 words from a 5,000 word vocabulary.
+                            let text = (0..300).map(|_| format!("w{}", next() % 5000)).collect::<Vec<_>>().join(" ");
+                            let mut vector: Vec<f32> =
+                                (0..VECTOR_DIMENSION).map(|_| (next() % 2001) as f32 / 1000.0 - 1.0).collect();
+                            let norm = vector.iter().map(|x| x * x).sum::<f32>().sqrt();
+                            vector.iter_mut().for_each(|x| *x /= norm);
+                            ChunkRow { chunk_index: c, text, page: Some(c + 1), start_ms: None, end_ms: None, vector }
+                        })
+                        .collect();
+                    (file, chunks)
+                })
+                .collect();
+            db.bulk_insert(&files).await.unwrap();
+        }
+        db.finish_batch().await.unwrap();
+        assert_eq!(db.count_chunks().await.unwrap(), 80_000);
+        println!("setup: {:?}", setup.elapsed());
+
+        let embedder = Arc::new(Embedder::load(&crate::models::models_dir()).unwrap());
+        let start = Instant::now();
+        embedder.embed_query("warm up").unwrap();
+        println!("first embed (warm-up): {:?}", start.elapsed());
+
+        let mut worst_median = Duration::ZERO;
+        for q in ["note_4821", "w17 w423", "budget for the team offsite in lisbon"] {
+            search(&db, embedder.clone(), q, None, 30).await.unwrap(); // warm caches
+            let mut times = Vec::new();
+            for _ in 0..20 {
+                let s = Instant::now();
+                search(&db, embedder.clone(), q, None, 30).await.unwrap();
+                times.push(s.elapsed());
+            }
+            times.sort();
+            println!("{q:?}: median {:?}, p95 {:?}", times[10], times[19]);
+            worst_median = worst_median.max(times[10]);
+        }
+        assert!(worst_median < Duration::from_millis(300), "median {worst_median:?} over 300ms target");
+    }
+
     #[test]
     fn snippet_marks_whole_words_only() {
         assert_eq!(
