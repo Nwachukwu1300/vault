@@ -7,40 +7,15 @@ use crate::database::{file_id, ChunkRow, FileRow, VectorDatabase, STATUS_FAILED,
 use crate::embedding::Embedder;
 use crate::chunker::{chunk, TARGET_TOKENS};
 use crate::extract::extract;
+use crate::files;
 use chrono::Utc;
 use serde::{Deserialize, Serialize};
-use std::collections::VecDeque;
+use std::collections::{HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
-use tokio::sync::{mpsc, RwLock};
+use tokio::sync::{mpsc, Notify, RwLock};
 use tokio::time::sleep;
-use walkdir::WalkDir;
-
-/// Directories to skip during indexing
-const SKIP_DIRECTORIES: &[&str] = &[
-    ".venv",
-    "venv",
-    "node_modules",
-    ".git",
-    ".svn",
-    "__pycache__",
-    ".cache",
-    ".npm",
-    ".cargo",
-    "target",
-    "build",
-    "dist",
-    ".next",
-    ".nuxt",
-    "vendor",
-    "Pods",
-    ".gradle",
-    ".idea",
-    ".vscode",
-    "Library",
-    ".Trash",
-];
 
 /// Priority levels for processing (lower = higher priority)
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -142,6 +117,8 @@ pub struct Indexer {
     progress: Arc<RwLock<IndexingProgress>>,
     command_tx: Option<mpsc::Sender<IndexerCommand>>,
     queue: Arc<RwLock<VecDeque<QueuedFile>>>,
+    /// Wakes the idle worker when files are queued.
+    wake: Arc<Notify>,
 }
 
 impl Indexer {
@@ -153,6 +130,7 @@ impl Indexer {
             progress: Arc::new(RwLock::new(IndexingProgress::default())),
             command_tx: None,
             queue: Arc::new(RwLock::new(VecDeque::new())),
+            wake: Arc::new(Notify::new()),
         }
     }
 
@@ -161,67 +139,62 @@ impl Indexer {
         self.progress.read().await.clone()
     }
 
-    /// Scan folders and build the queue
-    pub async fn scan_and_queue(&self, folders: &[String]) -> Result<(), String> {
-        let mut documents = Vec::new();
-        let mut images = Vec::new();
-        let mut audio = Vec::new();
-        let mut videos = Vec::new();
+    /// Bring the index in line with the folders: queue files that are new
+    /// or whose mtime changed, and forget files that are gone or no longer
+    /// inside a selected folder. Catches changes made while Vault was closed.
+    pub async fn reconcile(&self, folders: &[String]) -> Result<(), String> {
+        let mut stored = self.database.files_under(None).await?;
+        let mut queued = Vec::new();
+        for folder in folders.iter().map(PathBuf::from).filter(|f| f.exists()) {
+            for (path, priority, file_type) in files::walk(&folder) {
+                let key = path.to_string_lossy().into_owned();
+                let unchanged = stored.remove(&key).is_some_and(|mtime| Some(mtime) == mtime_ms(&path));
+                if !unchanged {
+                    queued.push(QueuedFile { path, priority, file_type });
+                }
+            }
+        }
+        // Whatever is left in `stored` wasn't found on disk.
+        for gone in stored.keys() {
+            self.database.delete_under(gone).await?;
+        }
+        if !stored.is_empty() {
+            self.database.finish_batch().await?;
+        }
+        self.enqueue(queued).await;
+        Ok(())
+    }
 
-        for folder in folders {
-            let folder_path = PathBuf::from(folder);
-            if !folder_path.exists() {
+    /// Add files to the queue in priority order and wake the worker.
+    /// Files already waiting are not added twice.
+    pub async fn enqueue(&self, files: Vec<QueuedFile>) {
+        if files.is_empty() {
+            return;
+        }
+        let mut queue = self.queue.write().await;
+        let mut progress = self.progress.write().await;
+        if !progress.is_indexing {
+            // A fresh run: count from zero so "N files left" is right.
+            *progress = IndexingProgress { is_paused: progress.is_paused, ..Default::default() };
+        }
+        let mut waiting: HashSet<PathBuf> = queue.iter().map(|f| f.path.clone()).collect();
+        for file in files {
+            if !waiting.insert(file.path.clone()) {
                 continue;
             }
-
-            for entry in WalkDir::new(&folder_path)
-                .follow_links(true)
-                .into_iter()
-                .filter_entry(|e| !should_skip_dir(e.path()))
-                .filter_map(|e| e.ok())
-            {
-                let path = entry.path();
-                if path.is_dir() {
-                    continue;
-                }
-
-                if let Some((priority, file_type)) = categorize_file(path) {
-                    let queued = QueuedFile {
-                        path: path.to_path_buf(),
-                        priority,
-                        file_type,
-                    };
-
-                    match priority {
-                        Priority::Document => documents.push(queued),
-                        Priority::Image => images.push(queued),
-                        Priority::Audio => audio.push(queued),
-                        Priority::Video => videos.push(queued),
-                    }
-                }
+            match file.priority {
+                Priority::Document => progress.documents_total += 1,
+                Priority::Image => progress.images_total += 1,
+                Priority::Audio => progress.audio_total += 1,
+                Priority::Video => progress.videos_total += 1,
             }
+            queue.push_back(file);
         }
-
-        // Update progress totals
-        {
-            let mut progress = self.progress.write().await;
-            progress.documents_total = documents.len() as u32;
-            progress.images_total = images.len() as u32;
-            progress.audio_total = audio.len() as u32;
-            progress.videos_total = videos.len() as u32;
-        }
-
-        // Build queue in priority order
-        {
-            let mut queue = self.queue.write().await;
-            queue.clear();
-            queue.extend(documents);
-            queue.extend(images);
-            queue.extend(audio);
-            queue.extend(videos);
-        }
-
-        Ok(())
+        // Stable sort keeps arrival order within a priority.
+        queue.make_contiguous().sort_by_key(|f| f.priority);
+        progress.is_indexing = true;
+        drop((queue, progress));
+        self.wake.notify_one();
     }
 
     /// Start the indexing process
@@ -235,20 +208,18 @@ impl Indexer {
         let embedder = self.embedder.clone();
         let progress = self.progress.clone();
         let queue = self.queue.clone();
+        let wake = self.wake.clone();
 
         tokio::spawn(async move {
             let mut paused = false;
-
-            // Set indexing started
-            {
-                let mut p = progress.write().await;
-                p.is_indexing = true;
-                p.is_paused = false;
-            }
+            let mut last_priority = None;
+            // Something was written since the last finish_batch.
+            let mut dirty = false;
+            let mut pending: Option<IndexerCommand> = None;
 
             loop {
-                // Check for commands (non-blocking)
-                match cmd_rx.try_recv() {
+                // Check for commands (non-blocking), or one received while idle.
+                match pending.take().map(Ok).unwrap_or_else(|| cmd_rx.try_recv()) {
                     Ok(IndexerCommand::Pause) => {
                         paused = true;
                         let mut p = progress.write().await;
@@ -266,8 +237,10 @@ impl Indexer {
                         let _ = progress_tx.send(progress_clone).await;
                     }
                     Ok(IndexerCommand::Stop) => {
-                        if let Err(e) = database.finish_batch().await {
-                            eprintln!("Failed to finalize index: {e}");
+                        if dirty {
+                            if let Err(e) = database.finish_batch().await {
+                                eprintln!("Failed to finalize index: {e}");
+                            }
                         }
                         let mut p = progress.write().await;
                         p.is_indexing = false;
@@ -292,6 +265,16 @@ impl Indexer {
 
                 match next_file {
                     Some(file) => {
+                        // A category just finished: rebuild the keyword index so
+                        // documents are searchable before slow media is done.
+                        if dirty && last_priority.is_some_and(|p| p != file.priority) {
+                            if let Err(e) = database.finish_batch().await {
+                                eprintln!("Failed to finalize index: {e}");
+                            }
+                        }
+                        last_priority = Some(file.priority);
+                        dirty = true;
+
                         // Update current file in progress
                         {
                             let mut p = progress.write().await;
@@ -331,9 +314,13 @@ impl Indexer {
                     None => {
                         // Queue is empty: compact and rebuild text indexes
                         // so search sees everything just added.
-                        if let Err(e) = database.finish_batch().await {
-                            eprintln!("Failed to finalize index: {e}");
+                        if dirty {
+                            if let Err(e) = database.finish_batch().await {
+                                eprintln!("Failed to finalize index: {e}");
+                            }
+                            dirty = false;
                         }
+                        last_priority = None;
                         let progress_clone = {
                             let mut p = progress.write().await;
                             p.is_indexing = false;
@@ -342,7 +329,11 @@ impl Indexer {
                             p.clone()
                         };
                         let _ = progress_tx.send(progress_clone).await;
-                        break;
+                        // Idle until the watcher queues files or a command arrives.
+                        tokio::select! {
+                            _ = wake.notified() => {}
+                            cmd = cmd_rx.recv() => pending = Some(cmd.unwrap_or(IndexerCommand::Stop)),
+                        }
                     }
                 }
             }
@@ -399,13 +390,13 @@ async fn process_file(
 ) -> Result<(), String> {
     let path = &file.path;
     let path_str = path.to_string_lossy().into_owned();
-    let metadata = std::fs::metadata(path).map_err(|e| format!("Failed to read metadata: {e}"))?;
-    let last_modified = metadata
-        .modified()
-        .ok()
-        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-        .map(|d| d.as_millis() as i64)
-        .unwrap_or_else(|| Utc::now().timestamp_millis());
+    let metadata = match std::fs::metadata(path) {
+        Ok(m) => m,
+        // Deleted while it waited in the queue; the watcher removes its rows.
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(format!("Failed to read metadata: {e}")),
+    };
+    let last_modified = mtime_ms(path).unwrap_or_else(|| Utc::now().timestamp_millis());
 
     let existing = database.get_file(&path_str).await?;
     if existing.as_ref().is_some_and(|e| e.last_modified == last_modified) {
@@ -505,50 +496,8 @@ async fn hash_file(path: &Path) -> Result<String, String> {
     .map_err(|e| e.to_string())?
 }
 
-/// Categorize a file and return its priority and type
-fn categorize_file(path: &Path) -> Option<(Priority, String)> {
-    // Office writes "~$name.docx" lock files while a document is open; they aren't documents.
-    if path.file_name()?.to_str()?.starts_with("~$") {
-        return None;
-    }
-    let extension = path.extension()?.to_str()?.to_lowercase();
-
-    match extension.as_str() {
-        // Documents
-        "pdf" | "txt" | "md" | "docx" => Some((Priority::Document, extension)),
-        // Images
-        "jpg" | "jpeg" | "png" | "webp" | "heic" => Some((Priority::Image, extension)),
-        // Audio
-        "mp3" | "wav" | "m4a" | "aac" => Some((Priority::Audio, extension)),
-        // Video
-        "mp4" | "mov" => Some((Priority::Video, extension)),
-        // Skip everything else
-        _ => None,
-    }
-}
-
-/// Check if a directory should be skipped during indexing
-fn should_skip_dir(path: &Path) -> bool {
-    if let Some(name) = path.file_name().and_then(|n| n.to_str()) {
-        // Skip hidden directories (starting with .)
-        if name.starts_with('.') && name != "." && name != ".." {
-            return true;
-        }
-        // Skip known directories that shouldn't be indexed
-        if SKIP_DIRECTORIES.contains(&name) {
-            return true;
-        }
-    }
-    false
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn office_lock_files_are_skipped() {
-        assert!(categorize_file(Path::new("/a/~$CV.docx")).is_none());
-        assert!(categorize_file(Path::new("/a/CV.docx")).is_some());
-    }
+/// A file's modification time in Unix milliseconds, as stored in the index.
+fn mtime_ms(path: &std::path::Path) -> Option<i64> {
+    let t = std::fs::metadata(path).ok()?.modified().ok()?;
+    Some(t.duration_since(std::time::UNIX_EPOCH).ok()?.as_millis() as i64)
 }

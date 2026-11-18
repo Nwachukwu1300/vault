@@ -12,14 +12,14 @@ function SettingsMenu({ onSignOut, onReindex }: SettingsMenuProps) {
   const [isClearing, setIsClearing] = useState(false);
 
   const handleSignOut = async () => {
-    if (confirm("Sign out and reset app? This will delete your API key and all settings.")) {
+    if (confirm("Reset Vault? This deletes your settings and your index. Your files are not touched.")) {
       setIsResetting(true);
       try {
         await invoke("reset_app");
         onSignOut();
       } catch (error) {
         console.error("Failed to reset app:", error);
-        alert("Failed to sign out. Please try again.");
+        alert("Could not reset Vault. Please try again.");
       } finally {
         setIsResetting(false);
         setIsOpen(false);
@@ -128,7 +128,7 @@ function SettingsMenu({ onSignOut, onReindex }: SettingsMenuProps) {
                     <line x1="21" y1="12" x2="9" y2="12" />
                   </svg>
                 )}
-                <span>Sign out</span>
+                <span>Reset Vault</span>
               </button>
             </div>
           </div>

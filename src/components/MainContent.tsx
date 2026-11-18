@@ -13,6 +13,8 @@ const DEBOUNCE_MS = 200;
 interface MainContentProps {
   activeCategory: FileCategory;
   isIndexing?: boolean;
+  /** Files still waiting to be indexed. */
+  remaining?: number;
   indexingComplete?: boolean;
   onSignOut: () => void;
   onReindex: () => void;
@@ -21,6 +23,7 @@ interface MainContentProps {
 function MainContent({
   activeCategory,
   isIndexing = false,
+  remaining = 0,
   indexingComplete = false,
   onSignOut,
   onReindex,
@@ -128,7 +131,7 @@ function MainContent({
           )}
         </div>
         <div className="ml-6 pt-2 flex items-center gap-4">
-          <StatusIndicator isIndexing={isIndexing} indexingComplete={indexingComplete} />
+          <StatusIndicator isIndexing={isIndexing} remaining={remaining} indexingComplete={indexingComplete} />
           <SettingsMenu onSignOut={onSignOut} onReindex={onReindex} />
         </div>
       </header>

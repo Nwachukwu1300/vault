@@ -10,7 +10,7 @@ export interface ScanResult {
   videos: number;
   total: number;
   estimated_time: string;
-  estimated_cost: string;
+  estimated_index_bytes: number;
 }
 
 export type FileCategory = "documents" | "images" | "audio" | "videos";

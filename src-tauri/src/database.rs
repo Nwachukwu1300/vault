@@ -14,6 +14,7 @@ use lancedb::query::{ExecutableQuery, QueryBase, Select};
 use lancedb::table::OptimizeAction;
 use lancedb::{connect, Table};
 use sha2::{Digest, Sha256};
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -83,6 +84,16 @@ pub struct FileInfo {
     pub file_type: String,
     pub size_bytes: i64,
     pub last_modified: i64,
+}
+
+/// Filter for `path` itself and anything inside it as a folder.
+fn under(path: &str) -> String {
+    let dir = path.trim_end_matches('/');
+    format!(
+        "file_path = {} OR file_path LIKE {} ESCAPE '\\'",
+        sql_str(path),
+        sql_str(&format!("{}/%", like_escape(dir)))
+    )
 }
 
 /// Escape `%`, `_` and `\` for a LIKE pattern (used with `ESCAPE '\'`).
@@ -239,10 +250,57 @@ impl VectorDatabase {
         Ok(())
     }
 
-    pub async fn delete_file(&self, path: &str) -> Result<(), String> {
-        let id = sql_str(&file_id(path));
-        self.chunks.delete(&format!("file_id = {id}")).await.map_err(err("Failed to delete chunks"))?;
-        self.files.delete(&format!("file_id = {id}")).await.map_err(err("Failed to delete file"))?;
+    /// Every stored file at or under `path` (a file or a folder), as
+    /// path -> last_modified. With no path, every stored file.
+    pub async fn files_under(&self, path: Option<&str>) -> Result<HashMap<String, i64>, String> {
+        let mut query = self.files.query().select(Select::columns(&["file_path", "last_modified"]));
+        if let Some(p) = path {
+            query = query.only_if(under(p));
+        }
+        let mut out = HashMap::new();
+        for b in collect(query).await? {
+            let (paths, mtimes) = (str_col(&b, "file_path")?, col::<TimestampMillisecondArray>(&b, "last_modified")?);
+            for i in 0..b.num_rows() {
+                out.insert(paths.value(i).to_string(), mtimes.value(i));
+            }
+        }
+        Ok(out)
+    }
+
+    /// Forget a deleted file, or everything under a deleted folder.
+    pub async fn delete_under(&self, path: &str) -> Result<(), String> {
+        let filter = under(path);
+        self.chunks.delete(&filter).await.map_err(err("Failed to delete chunks"))?;
+        self.files.delete(&filter).await.map_err(err("Failed to delete file"))?;
+        Ok(())
+    }
+
+    /// A file or folder was renamed or moved: point its rows at the new
+    /// path without re-embedding anything.
+    pub async fn move_path(&self, from: &str, to: &str) -> Result<(), String> {
+        for old in self.files_under(Some(from)).await?.into_keys() {
+            let new = format!("{to}{}", &old[from.len()..]);
+            let (old_id, new_id) = (sql_str(&file_id(&old)), file_id(&new));
+            let name = std::path::Path::new(&new).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+            self.chunks
+                .update()
+                .only_if(format!("file_id = {old_id}"))
+                .column("file_id", sql_str(&new_id))
+                .column("file_path", sql_str(&new))
+                .column("chunk_id", format!("concat({}, CAST(chunk_index AS VARCHAR))", sql_str(&format!("{new_id}:"))))
+                .execute()
+                .await
+                .map_err(err("Failed to move chunks"))?;
+            self.files
+                .update()
+                .only_if(format!("file_id = {old_id}"))
+                .column("file_id", sql_str(&new_id))
+                .column("file_path", sql_str(&new))
+                .column("file_name", sql_str(&name))
+                .execute()
+                .await
+                .map_err(err("Failed to move file"))?;
+        }
         Ok(())
     }
 
@@ -546,7 +604,7 @@ mod tests {
 
         // A different file with a similar path is untouched by the delete.
         db.replace_file(&file_row("/Users/me/it's.md", 1, "x"), &[chunk_row(0, "z")]).await.unwrap();
-        db.delete_file(path).await.unwrap();
+        db.delete_under(path).await.unwrap();
         assert_eq!(db.get_file(path).await.unwrap(), None);
         assert_eq!((db.count().await.unwrap(), db.count_chunks().await.unwrap()), (1, 1));
     }
@@ -597,6 +655,38 @@ mod tests {
 
         let infos = db.files_by_id(&[file_id("/d/Q3_budget.md"), file_id("/d/budget_scan.pdf")]).await.unwrap();
         assert_eq!(infos.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn move_and_delete_paths() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = VectorDatabase::open(dir.path().join("db")).await.unwrap();
+        for (p, i) in [("/d/a/one.md", 0), ("/d/a/sub/two.md", 1), ("/d/ab/three.md", 2), ("/d/it's.md", 3)] {
+            db.replace_file(&file_row(p, 1, p), &[chunk_row(i, "text")]).await.unwrap();
+        }
+
+        // Folder rename moves everything inside, but not the "/d/ab" sibling.
+        db.move_path("/d/a", "/d/b").await.unwrap();
+        let mut paths: Vec<_> = db.files_under(None).await.unwrap().into_keys().collect();
+        paths.sort();
+        assert_eq!(paths, ["/d/ab/three.md", "/d/b/one.md", "/d/b/sub/two.md", "/d/it's.md"]);
+        let moved = db.get_file("/d/b/sub/two.md").await.unwrap().unwrap();
+        assert_eq!(moved.file_id, file_id("/d/b/sub/two.md"));
+        // Its chunk followed it: vector search finds it under the new id.
+        let mut q = vec![0.0; VECTOR_DIMENSION];
+        q[1] = 1.0;
+        assert_eq!(db.search_vector(&q, 1).await.unwrap()[0].file_id, moved.file_id);
+        db.finish_batch().await.unwrap();
+        assert_eq!(db.search_names("two", 5).await.unwrap()[0].file_path, "/d/b/sub/two.md");
+
+        // Single-file rename with a quote in the name.
+        db.move_path("/d/it's.md", "/d/its.md").await.unwrap();
+        assert!(db.get_file("/d/its.md").await.unwrap().is_some());
+
+        db.delete_under("/d/b").await.unwrap();
+        db.delete_under("/d/its.md").await.unwrap();
+        assert_eq!(db.files_under(None).await.unwrap().into_keys().collect::<Vec<_>>(), ["/d/ab/three.md"]);
+        assert_eq!(db.count_chunks().await.unwrap(), 1);
     }
 
     #[tokio::test]

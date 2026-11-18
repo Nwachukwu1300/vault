@@ -2,17 +2,19 @@ mod chunker;
 mod database;
 mod embedding;
 mod extract;
+mod files;
 mod indexer;
 mod models;
 mod search;
 #[cfg(test)]
 mod test_pdf;
 mod transcription;
+mod watcher;
 
 use database::{get_database_path, VectorDatabase};
 use embedding::Embedder;
 pub use extract::{pdf_helper_main, PDF_HELPER_ARG};
-use indexer::{Indexer, IndexingProgress};
+use indexer::{Indexer, IndexingProgress, Priority};
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::PathBuf;
@@ -20,7 +22,6 @@ use std::sync::Arc;
 use tauri::Emitter;
 use std::sync::atomic::{AtomicBool, Ordering};
 use tokio::sync::{OnceCell, RwLock};
-use walkdir::WalkDir;
 
 /// Bump whenever the on-disk index layout changes; older indexes are wiped and rebuilt.
 const SCHEMA_VERSION: u32 = 3;
@@ -43,7 +44,7 @@ pub struct ScanResult {
     pub videos: u32,
     pub total: u32,
     pub estimated_time: String,
-    pub estimated_cost: String,
+    pub estimated_index_bytes: u64,
 }
 
 /// Application state for managing indexer and database
@@ -53,9 +54,19 @@ pub struct AppState {
     /// Loaded on first use and kept warm so searches don't pay the load cost.
     embedder: OnceCell<Arc<Embedder>>,
     cancel_download: Arc<AtomicBool>,
+    /// Watches the selected folders while the indexer runs; dropping it stops watching.
+    watcher: std::sync::Mutex<Option<watcher::FolderWatcher>>,
 }
 
 impl AppState {
+    /// Stop the folder watcher and the indexer, e.g. before the index is deleted.
+    async fn stop_background(&self) {
+        self.watcher.lock().unwrap_or_else(|e| e.into_inner()).take();
+        if let Some(indexer) = self.indexer.write().await.take() {
+            let _ = indexer.stop().await;
+        }
+    }
+
     async fn embedder(&self) -> Result<Arc<Embedder>, String> {
         self.embedder
             .get_or_try_init(|| async {
@@ -87,60 +98,13 @@ fn get_config_path() -> PathBuf {
     config_dir.join("config.json")
 }
 
-/// Keychain entry for an optional API key (reserved for the future Ask
-/// feature; search never needs it).
+/// Older versions saved a Gemini key in the Keychain; reset still removes it.
 fn get_keyring_entry() -> Result<keyring::Entry, String> {
     keyring::Entry::new("com.vault.app", "gemini-api-key")
         .map_err(|e| format!("Failed to access keyring: {}", e))
 }
 
-#[tauri::command]
-async fn validate_api_key(api_key: String) -> Result<bool, String> {
-    if api_key.trim().is_empty() {
-        return Err("API key cannot be empty".to_string());
-    }
-
-    let client = reqwest::Client::new();
-
-    // Make a lightweight API call to validate the key
-    // Using the models list endpoint as a simple validation check
-    let response = client
-        .get("https://generativelanguage.googleapis.com/v1beta/models")
-        .query(&[("key", &api_key)])
-        .send()
-        .await
-        .map_err(|e| format!("Network error: {}", e))?;
-
-    if response.status().is_success() {
-        Ok(true)
-    } else if response.status() == 400 || response.status() == 401 || response.status() == 403 {
-        Err("Invalid API key. Please check your key and try again.".to_string())
-    } else {
-        let status = response.status();
-        Err(format!("API error ({}): Please try again.", status))
-    }
-}
-
-#[tauri::command]
-async fn save_optional_api_key(api_key: String) -> Result<(), String> {
-    let entry = get_keyring_entry()?;
-    entry
-        .set_password(&api_key)
-        .map_err(|e| format!("Failed to save API key securely: {}", e))
-}
-
-#[tauri::command]
-async fn get_optional_api_key() -> Result<Option<String>, String> {
-    let entry = get_keyring_entry()?;
-    match entry.get_password() {
-        Ok(password) => Ok(Some(password)),
-        Err(keyring::Error::NoEntry) => Ok(None),
-        Err(e) => Err(format!("Failed to retrieve API key: {}", e)),
-    }
-}
-
-/// Delete the optional API key from secure storage
-#[tauri::command]
+/// Delete the legacy API key from secure storage
 async fn delete_optional_api_key() -> Result<(), String> {
     let entry = get_keyring_entry()?;
     match entry.delete_credential() {
@@ -155,6 +119,7 @@ async fn delete_optional_api_key() -> Result<(), String> {
 async fn reset_app(state: tauri::State<'_, AppState>) -> Result<(), String> {
     // Delete API key
     let _ = delete_optional_api_key().await;
+    state.stop_background().await;
 
     // Delete config file
     let config_path = get_config_path();
@@ -179,6 +144,7 @@ async fn reset_app(state: tauri::State<'_, AppState>) -> Result<(), String> {
 /// Clear just the index database (keep API key and config)
 #[tauri::command]
 async fn clear_index(state: tauri::State<'_, AppState>) -> Result<(), String> {
+    state.stop_background().await;
     // Clear database reference
     *state.database.write().await = None;
 
@@ -250,46 +216,6 @@ async fn pick_folder(app: tauri::AppHandle) -> Result<Option<String>, String> {
     }
 }
 
-/// Directories to skip during scanning
-const SKIP_DIRECTORIES: &[&str] = &[
-    ".venv", "venv", "node_modules", ".git", ".svn", "__pycache__",
-    ".cache", ".npm", ".cargo", "target", "build", "dist", ".next",
-    ".nuxt", "vendor", "Pods", ".gradle", ".idea", ".vscode", "Library", ".Trash",
-];
-
-/// Check if a directory should be skipped during scanning
-fn should_skip_dir(path: &std::path::Path) -> bool {
-    if let Some(name) = path.file_name().and_then(|n| n.to_str()) {
-        // Skip hidden directories (starting with .)
-        if name.starts_with('.') && name != "." && name != ".." {
-            return true;
-        }
-        // Skip known directories that shouldn't be indexed
-        if SKIP_DIRECTORIES.contains(&name) {
-            return true;
-        }
-    }
-    false
-}
-
-/// Categorize a file based on its extension
-fn categorize_file(path: &std::path::Path) -> Option<&'static str> {
-    let extension = path.extension()?.to_str()?.to_lowercase();
-
-    match extension.as_str() {
-        // Images
-        "jpg" | "jpeg" | "png" | "webp" | "heic" => Some("image"),
-        // Videos
-        "mp4" | "mov" => Some("video"),
-        // Audio
-        "mp3" | "wav" | "m4a" | "aac" => Some("audio"),
-        // Documents
-        "pdf" | "txt" | "md" | "docx" => Some("document"),
-        // Skip everything else
-        _ => None,
-    }
-}
-
 /// Format seconds into human-readable time string
 fn format_time(total_seconds: f64) -> String {
     let hours = (total_seconds / 3600.0).floor() as u32;
@@ -308,13 +234,15 @@ fn format_time(total_seconds: f64) -> String {
     }
 }
 
-/// Scan folders and return file counts, estimated time, and estimated cost
+/// Scan folders and return file counts, estimated indexing time and index size
 #[tauri::command]
 async fn scan_folders(folders: Vec<String>) -> Result<ScanResult, String> {
     let mut documents: u32 = 0;
     let mut images: u32 = 0;
     let mut audio: u32 = 0;
     let mut videos: u32 = 0;
+    // Transcription time and transcript length scale with media length, so track bytes.
+    let mut media_bytes: u64 = 0;
 
     for folder in folders {
         let folder_path = PathBuf::from(&folder);
@@ -323,27 +251,13 @@ async fn scan_folders(folders: Vec<String>) -> Result<ScanResult, String> {
             continue;
         }
 
-        for entry in WalkDir::new(&folder_path)
-            .follow_links(true)
-            .into_iter()
-            .filter_entry(|e| !should_skip_dir(e.path()))
-            .filter_map(|e| e.ok())
-        {
-            let path = entry.path();
-
-            // Skip directories
-            if path.is_dir() {
-                continue;
-            }
-
-            // Categorize the file
-            if let Some(category) = categorize_file(path) {
-                match category {
-                    "document" => documents += 1,
-                    "image" => images += 1,
-                    "audio" => audio += 1,
-                    "video" => videos += 1,
-                    _ => {}
+        for (path, priority, _) in files::walk(&folder_path) {
+            match priority {
+                Priority::Document => documents += 1,
+                Priority::Image => images += 1,
+                Priority::Audio | Priority::Video => {
+                    if priority == Priority::Audio { audio += 1 } else { videos += 1 }
+                    media_bytes += fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
                 }
             }
         }
@@ -351,48 +265,27 @@ async fn scan_folders(folders: Vec<String>) -> Result<ScanResult, String> {
 
     let total = documents + images + audio + videos;
 
-    // Calculate estimated time based on conservative rates:
-    // - Documents: 0.3s per file
-    // - Images: 0.5s per file
-    // - Audio: 2s per file (includes Whisper transcription)
-    // - Videos: 2s per file (includes audio extraction + Whisper transcription)
-    let estimated_seconds =
-        (documents as f64 * 0.3) +
-        (images as f64 * 0.5) +
-        (audio as f64 * 2.0) +
-        (videos as f64 * 2.0);
+    // shortcut: rough rates measured on a first real index (debug build, M-series),
+    // per file for documents and images, per MB for audio and video. Recalibrate
+    // from `indexed_at` gaps in the files table once release builds are indexed.
+    const SECS_PER_DOCUMENT: f64 = 3.0;
+    const SECS_PER_IMAGE: f64 = 3.0;
+    const SECS_PER_MEDIA_MB: f64 = 5.0;
+    // About 5 KB on disk per chunk (768 float vector plus text and metadata).
+    const BYTES_PER_CHUNK: f64 = 5_000.0;
+    const CHUNKS_PER_DOCUMENT: f64 = 13.0;
+    const CHUNKS_PER_IMAGE: f64 = 1.0;
+    const CHUNKS_PER_MEDIA_MB: f64 = 0.3;
 
+    let media_mb = media_bytes as f64 / 1_000_000.0;
+    let estimated_seconds = documents as f64 * SECS_PER_DOCUMENT
+        + images as f64 * SECS_PER_IMAGE
+        + media_mb * SECS_PER_MEDIA_MB;
     let estimated_time = format_time(estimated_seconds);
-
-    // Calculate estimated API cost based on Gemini Embedding 2 pricing
-    // -----------------------------------------------------------------
-    // PRICING ASSUMPTIONS (update these when pricing changes):
-    // - Text embeddings (documents, audio transcripts, video transcripts): ~$0.00001 per 1K characters
-    // - Image embeddings: ~$0.0001 per image
-    //
-    // Conservative estimates per file:
-    // - Documents: $0.0001 (avg ~10K chars)
-    // - Images: $0.0001 per image
-    // - Audio: $0.0002 (transcription tends to be longer)
-    // - Videos: $0.0002 (transcription tends to be longer)
-    // -----------------------------------------------------------------
-    const COST_PER_DOCUMENT: f64 = 0.0001;
-    const COST_PER_IMAGE: f64 = 0.0001;
-    const COST_PER_AUDIO: f64 = 0.0002;
-    const COST_PER_VIDEO: f64 = 0.0002;
-
-    let estimated_cost_value =
-        (documents as f64 * COST_PER_DOCUMENT) +
-        (images as f64 * COST_PER_IMAGE) +
-        (audio as f64 * COST_PER_AUDIO) +
-        (videos as f64 * COST_PER_VIDEO);
-
-    // Format cost as dollars with ~ prefix to indicate estimate
-    let estimated_cost = if estimated_cost_value < 0.01 {
-        "< $0.01".to_string()
-    } else {
-        format!("~${:.2}", estimated_cost_value)
-    };
+    let estimated_index_bytes = ((documents as f64 * CHUNKS_PER_DOCUMENT
+        + images as f64 * CHUNKS_PER_IMAGE
+        + media_mb * CHUNKS_PER_MEDIA_MB)
+        * BYTES_PER_CHUNK) as u64;
 
     Ok(ScanResult {
         documents,
@@ -401,7 +294,7 @@ async fn scan_folders(folders: Vec<String>) -> Result<ScanResult, String> {
         videos,
         total,
         estimated_time,
-        estimated_cost,
+        estimated_index_bytes,
     })
 }
 
@@ -503,16 +396,16 @@ async fn start_indexing(
         db_guard.clone().ok_or("Database not initialized")?
     };
 
-    // Create and configure the indexer
+    // Replace any indexer and watcher from an earlier call (e.g. folders changed).
+    state.stop_background().await;
     let embedder = state.embedder().await?;
-    let mut indexer = Indexer::new(db, embedder);
-    indexer.scan_and_queue(&folders).await?;
-
-    // Start indexing and get the progress receiver
+    let mut indexer = Indexer::new(db.clone(), embedder);
     let mut progress_rx = indexer.start();
-
-    // Store the indexer
+    // Queue what changed since the last run before watching for new changes.
+    indexer.reconcile(&folders).await?;
     *state.indexer.write().await = Some(indexer);
+    let folder_watcher = watcher::start(&folders, state.indexer.clone(), db)?;
+    *state.watcher.lock().unwrap_or_else(|e| e.into_inner()) = Some(folder_watcher);
 
     // Spawn a task to emit progress events to the frontend
     let app_handle = app.clone();
@@ -611,18 +504,15 @@ pub fn run() {
             indexer: Arc::new(RwLock::new(None)),
             embedder: OnceCell::new(),
             cancel_download: Arc::new(AtomicBool::new(false)),
+            watcher: std::sync::Mutex::new(None),
         })
         .invoke_handler(tauri::generate_handler![
-            validate_api_key,
             search,
             open_file,
             reveal_in_finder,
             get_model_status,
             download_models,
             cancel_model_download,
-            save_optional_api_key,
-            get_optional_api_key,
-            delete_optional_api_key,
             reset_app,
             clear_index,
             save_config,

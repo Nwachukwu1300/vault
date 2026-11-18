@@ -1,12 +1,5 @@
-interface ScanResult {
-  documents: number;
-  images: number;
-  audio: number;
-  videos: number;
-  total: number;
-  estimated_time: string;
-  estimated_cost: string;
-}
+import { ScanResult } from "../types";
+import { formatSize } from "./PreviewPanel";
 
 interface EstimateScreenProps {
   scanResult: ScanResult;
@@ -169,16 +162,16 @@ function EstimateScreen({ scanResult, onStartIndexing }: EstimateScreenProps) {
             </span>
           </div>
           <div className="flex items-center justify-between">
-            <span className="text-sm text-zinc-600 dark:text-zinc-400">Estimated API cost</span>
+            <span className="text-sm text-zinc-600 dark:text-zinc-400">Index size on disk</span>
             <span className="text-sm font-medium text-zinc-900 dark:text-zinc-100">
-              {scanResult.estimated_cost}
+              About {formatSize(scanResult.estimated_index_bytes)}
             </span>
           </div>
         </div>
 
         {/* Info text */}
         <p className="text-xs text-zinc-400 dark:text-zinc-500 text-center mb-6">
-          Indexing runs in the background. You can close the app.
+          Everything runs on this Mac. Keep Vault open while it indexes; documents become searchable first.
         </p>
 
         {/* Start Indexing button */}

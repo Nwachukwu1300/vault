@@ -7,6 +7,9 @@ import Onboarding from "./components/Onboarding";
 import EstimateScreen from "./components/EstimateScreen";
 import EmptyFoldersMessage from "./components/EmptyFoldersMessage";
 import IndexingProgressBar from "./components/IndexingProgressBar";
+
+/** Indexing runs bigger than this show the bottom progress bar. */
+const BIG_JOB_FILES = 20;
 import ModelDownload from "./components/ModelDownload";
 import { AppConfig, ScanResult, IndexingProgress, ModelStatus } from "./types";
 
@@ -66,8 +69,11 @@ function App() {
         // Check if there are already indexed files
         const indexedCount = await invoke<number>("get_indexed_count");
         if (indexedCount > 0) {
-          // Already indexed, mark as complete
+          // Already indexed: catch up on changes made while closed, then watch the folders.
           setIndexingComplete(true);
+          invoke("start_indexing", { folders: config.folders }).catch((e) =>
+            console.error("Failed to start folder watcher:", e),
+          );
         } else {
           // Trigger scan automatically for returning users who haven't indexed yet
           triggerScan(config.folders);
@@ -174,23 +180,37 @@ function App() {
     );
   }
 
-  if (modelStatus && !modelStatus.ready) {
-    return <ModelDownload status={modelStatus} onReady={() => setModelStatus({ ...modelStatus, ready: true })} />;
-  }
-
+  // Welcome and folders first, then the model download, then the estimate
+  // (the folder scan runs during the download).
   if (showOnboarding) {
     return <Onboarding onComplete={handleOnboardingComplete} />;
   }
 
+  if (modelStatus && !modelStatus.ready) {
+    return <ModelDownload status={modelStatus} onReady={() => setModelStatus({ ...modelStatus, ready: true })} />;
+  }
+
+  const totalFiles = indexingProgress
+    ? indexingProgress.documents_total + indexingProgress.images_total + indexingProgress.audio_total + indexingProgress.videos_total
+    : 0;
+  const doneFiles = indexingProgress
+    ? indexingProgress.documents_done + indexingProgress.images_done + indexingProgress.audio_done + indexingProgress.videos_done
+    : 0;
+  const isIndexing = indexingProgress?.is_indexing || false;
+  const remaining = isIndexing ? totalFiles - doneFiles : 0;
+  // The watcher's small updates show in the header only; big jobs get the bar.
+  const showProgressBar = isIndexing && totalFiles > BIG_JOB_FILES;
+
   return (
-    <div className={`flex h-screen bg-white dark:bg-zinc-900 ${indexingProgress?.is_indexing ? "pb-16" : ""}`}>
+    <div className={`flex h-screen bg-white dark:bg-zinc-900 ${showProgressBar ? "pb-16" : ""}`}>
       <Sidebar
         activeCategory={activeCategory}
         onCategoryChange={setActiveCategory}
       />
       <MainContent
         activeCategory={activeCategory}
-        isIndexing={indexingProgress?.is_indexing || false}
+        isIndexing={isIndexing}
+        remaining={remaining}
         indexingComplete={indexingComplete}
         onSignOut={handleSignOut}
         onReindex={handleReindex}
@@ -222,7 +242,7 @@ function App() {
       )}
 
       {/* Indexing progress bar */}
-      {indexingProgress && indexingProgress.is_indexing && (
+      {indexingProgress && showProgressBar && (
         <IndexingProgressBar
           progress={indexingProgress}
           onPause={handlePauseIndexing}

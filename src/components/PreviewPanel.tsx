@@ -1,7 +1,7 @@
 import { SearchResult } from "../types";
 import { Snippet, TypeIcon } from "./SearchResults";
 
-function formatSize(bytes: number): string {
+export function formatSize(bytes: number): string {
   const units = ["B", "KB", "MB", "GB"];
   let n = bytes;
   let u = 0;

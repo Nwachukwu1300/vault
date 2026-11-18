@@ -335,7 +335,7 @@ mod tests {
         let db = Arc::new(VectorDatabase::open(dir.path().join("db")).await.unwrap());
         let embedder = Arc::new(Embedder::load(&crate::models::models_dir()).unwrap());
         let mut indexer = Indexer::new(db.clone(), embedder.clone());
-        indexer.scan_and_queue(&[docs.to_string_lossy().into_owned()]).await.unwrap();
+        indexer.reconcile(&[docs.to_string_lossy().into_owned()]).await.unwrap();
         let mut rx = indexer.start();
         while let Some(p) = rx.recv().await {
             assert!(p.last_error.is_none(), "{:?}", p.last_error);
