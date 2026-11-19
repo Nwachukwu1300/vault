@@ -60,6 +60,8 @@ pub struct QueuedFile {
 pub struct IndexingProgress {
     pub is_indexing: bool,
     pub is_paused: bool,
+    /// Paused automatically because the Mac is on battery.
+    pub paused_on_battery: bool,
     pub current_category: Option<FileCategory>,
     pub documents_total: u32,
     pub documents_done: u32,
@@ -78,6 +80,7 @@ impl Default for IndexingProgress {
         Self {
             is_indexing: false,
             is_paused: false,
+            paused_on_battery: false,
             current_category: None,
             documents_total: 0,
             documents_done: 0,
@@ -143,22 +146,11 @@ impl Indexer {
     /// or whose mtime changed, and forget files that are gone or no longer
     /// inside a selected folder. Catches changes made while Vault was closed.
     pub async fn reconcile(&self, folders: &[String]) -> Result<(), String> {
-        let mut stored = self.database.files_under(None).await?;
-        let mut queued = Vec::new();
-        for folder in folders.iter().map(PathBuf::from).filter(|f| f.exists()) {
-            for (path, priority, file_type) in files::walk(&folder) {
-                let key = path.to_string_lossy().into_owned();
-                let unchanged = stored.remove(&key).is_some_and(|mtime| Some(mtime) == mtime_ms(&path));
-                if !unchanged {
-                    queued.push(QueuedFile { path, priority, file_type });
-                }
-            }
+        let (queued, gone) = out_of_date(&self.database, folders).await?;
+        for path in &gone {
+            self.database.delete_under(path).await?;
         }
-        // Whatever is left in `stored` wasn't found on disk.
-        for gone in stored.keys() {
-            self.database.delete_under(gone).await?;
-        }
-        if !stored.is_empty() {
+        if !gone.is_empty() {
             self.database.finish_batch().await?;
         }
         self.enqueue(queued).await;
@@ -175,7 +167,11 @@ impl Indexer {
         let mut progress = self.progress.write().await;
         if !progress.is_indexing {
             // A fresh run: count from zero so "N files left" is right.
-            *progress = IndexingProgress { is_paused: progress.is_paused, ..Default::default() };
+            *progress = IndexingProgress {
+                is_paused: progress.is_paused,
+                paused_on_battery: progress.paused_on_battery,
+                ..Default::default()
+            };
         }
         let mut waiting: HashSet<PathBuf> = queue.iter().map(|f| f.path.clone()).collect();
         for file in files {
@@ -232,6 +228,7 @@ impl Indexer {
                         paused = false;
                         let mut p = progress.write().await;
                         p.is_paused = false;
+                        p.paused_on_battery = false;
                         let progress_clone = p.clone();
                         drop(p);
                         let _ = progress_tx.send(progress_clone).await;
@@ -350,6 +347,22 @@ impl Indexer {
                 .map_err(|_| "Failed to send pause command".to_string())
         } else {
             Err("Indexer not running".to_string())
+        }
+    }
+
+    /// Pause when `on_battery` says so, and resume only pauses made here, so
+    /// a manual pause survives plugging in.
+    pub async fn apply_battery_pause(&self, pause: bool) -> Result<(), String> {
+        let mut p = self.progress.write().await;
+        if pause && !p.is_paused {
+            p.paused_on_battery = true;
+            drop(p);
+            self.pause().await
+        } else if !pause && p.paused_on_battery {
+            drop(p);
+            self.resume().await
+        } else {
+            Ok(())
         }
     }
 
@@ -483,6 +496,25 @@ async fn embed_file(file: &QueuedFile, file_name: &str, embedder: &Arc<Embedder>
     .map_err(|e| format!("Indexing task failed: {e}"))?
 }
 
+/// Files on disk that aren't stored with a matching mtime (new, changed, or
+/// never finished because the app quit), and stored paths no longer on disk.
+/// This is what makes indexing resume after a restart without a saved queue.
+async fn out_of_date(database: &VectorDatabase, folders: &[String]) -> Result<(Vec<QueuedFile>, Vec<String>), String> {
+    let mut stored = database.files_under(None).await?;
+    let mut queued = Vec::new();
+    for folder in folders.iter().map(PathBuf::from).filter(|f| f.exists()) {
+        for (path, priority, file_type) in files::walk(&folder) {
+            let key = path.to_string_lossy().into_owned();
+            let unchanged = stored.remove(&key).is_some_and(|mtime| Some(mtime) == mtime_ms(&path));
+            if !unchanged {
+                queued.push(QueuedFile { path, priority, file_type });
+            }
+        }
+    }
+    // Whatever is left in `stored` wasn't found on disk.
+    Ok((queued, stored.into_keys().collect()))
+}
+
 async fn hash_file(path: &Path) -> Result<String, String> {
     let path = path.to_path_buf();
     tokio::task::spawn_blocking(move || {
@@ -500,4 +532,53 @@ async fn hash_file(path: &Path) -> Result<String, String> {
 fn mtime_ms(path: &std::path::Path) -> Option<i64> {
     let t = std::fs::metadata(path).ok()?.modified().ok()?;
     Some(t.duration_since(std::time::UNIX_EPOCH).ok()?.as_millis() as i64)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Quit after 2 of 4 files: the next launch queues only the other 2.
+    #[tokio::test]
+    async fn restart_resumes_unfinished_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let docs = dir.path().join("docs");
+        std::fs::create_dir(&docs).unwrap();
+        for name in ["a.md", "b.md", "c.md", "d.md"] {
+            std::fs::write(docs.join(name), "hello").unwrap();
+        }
+        let db = VectorDatabase::open(dir.path().join("db")).await.unwrap();
+        for name in ["a.md", "b.md"] {
+            let path = docs.join(name).to_string_lossy().into_owned();
+            let last_modified = mtime_ms(&docs.join(name)).unwrap();
+            let row = FileRow { file_id: file_id(&path), file_path: path, last_modified, ..row_template() };
+            db.replace_file(&row, &[]).await.unwrap();
+        }
+        // A file indexed earlier and since deleted is reported as gone.
+        let ghost = docs.join("e.md").to_string_lossy().into_owned();
+        let row = FileRow { file_id: file_id(&ghost), file_path: ghost.clone(), last_modified: 1, ..row_template() };
+        db.replace_file(&row, &[]).await.unwrap();
+
+        let (queued, gone) = out_of_date(&db, &[docs.to_string_lossy().into_owned()]).await.unwrap();
+        let mut names: Vec<_> = queued.iter().map(|f| f.path.file_name().unwrap().to_owned()).collect();
+        names.sort();
+        assert_eq!(names, ["c.md", "d.md"]);
+        assert_eq!(gone, [ghost]);
+    }
+
+    fn row_template() -> FileRow {
+        FileRow {
+            file_id: String::new(),
+            file_path: String::new(),
+            file_name: "e.md".into(),
+            file_type: "md".into(),
+            extension: "md".into(),
+            size_bytes: 5,
+            last_modified: 1,
+            content_hash: "x".into(),
+            indexed_at: 1,
+            status: STATUS_INDEXED.into(),
+            error: None,
+        }
+    }
 }

@@ -63,6 +63,7 @@ fn run_whisper(samples: &[f32]) -> Result<Vec<TranscriptSegment>, String> {
     let mut state = ctx.create_state().map_err(|e| format!("Whisper state error: {e}"))?;
     let mut params = FullParams::new(SamplingStrategy::Greedy { best_of: 1 });
     params.set_language(Some("auto"));
+    params.set_n_threads(crate::embedding::inference_threads() as i32);
     params.set_print_special(false);
     params.set_print_progress(false);
     params.set_print_realtime(false);

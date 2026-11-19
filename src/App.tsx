@@ -211,6 +211,7 @@ function App() {
         activeCategory={activeCategory}
         isIndexing={isIndexing}
         remaining={remaining}
+        pausedOnBattery={indexingProgress?.paused_on_battery ?? false}
         indexingComplete={indexingComplete}
         onSignOut={handleSignOut}
         onReindex={handleReindex}

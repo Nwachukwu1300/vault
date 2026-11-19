@@ -1,5 +1,6 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
+import { AppConfig } from "../types";
 
 interface SettingsMenuProps {
   onSignOut: () => void;
@@ -10,6 +11,24 @@ function SettingsMenu({ onSignOut, onReindex }: SettingsMenuProps) {
   const [isOpen, setIsOpen] = useState(false);
   const [isResetting, setIsResetting] = useState(false);
   const [isClearing, setIsClearing] = useState(false);
+  const [pauseOnBattery, setPauseOnBattery] = useState(true);
+
+  useEffect(() => {
+    if (!isOpen) return;
+    invoke<AppConfig | null>("load_config")
+      .then((c) => c && setPauseOnBattery(c.pause_on_battery))
+      .catch((e) => console.error("Failed to load settings:", e));
+  }, [isOpen]);
+
+  const togglePauseOnBattery = async (enabled: boolean) => {
+    setPauseOnBattery(enabled);
+    try {
+      await invoke("set_pause_on_battery", { enabled });
+    } catch (error) {
+      console.error("Failed to save setting:", error);
+      setPauseOnBattery(!enabled);
+    }
+  };
 
   const handleSignOut = async () => {
     if (confirm("Reset Vault? This deletes your settings and your index. Your files are not touched.")) {
@@ -77,6 +96,16 @@ function SettingsMenu({ onSignOut, onReindex }: SettingsMenuProps) {
           {/* Menu */}
           <div className="absolute right-0 mt-2 w-56 bg-white dark:bg-zinc-800 rounded-xl border border-zinc-200 dark:border-zinc-700 shadow-lg z-50 overflow-hidden">
             <div className="p-1">
+              <label className="w-full flex items-center gap-3 px-3 py-2.5 text-sm text-zinc-700 dark:text-zinc-300 hover:bg-zinc-100 dark:hover:bg-zinc-700 rounded-lg transition-colors cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={pauseOnBattery}
+                  onChange={(e) => togglePauseOnBattery(e.target.checked)}
+                  className="h-4 w-4 accent-accent"
+                />
+                <span>Pause indexing on battery</span>
+              </label>
+
               <button
                 onClick={handleClearAndReindex}
                 disabled={isClearing}

@@ -1,6 +1,7 @@
 export interface AppConfig {
   folders: string[];
   onboarding_complete: boolean;
+  pause_on_battery: boolean;
 }
 
 export interface ScanResult {
@@ -18,6 +19,8 @@ export type FileCategory = "documents" | "images" | "audio" | "videos";
 export interface IndexingProgress {
   is_indexing: boolean;
   is_paused: boolean;
+  /** Paused automatically because the Mac is on battery. */
+  paused_on_battery: boolean;
   current_category: FileCategory | null;
   documents_total: number;
   documents_done: number;

@@ -5,6 +5,7 @@ mod extract;
 mod files;
 mod indexer;
 mod models;
+mod power;
 mod search;
 #[cfg(test)]
 mod test_pdf;
@@ -19,7 +20,7 @@ use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::PathBuf;
 use std::sync::Arc;
-use tauri::Emitter;
+use tauri::{Emitter, Manager};
 use std::sync::atomic::{AtomicBool, Ordering};
 use tokio::sync::{OnceCell, RwLock};
 
@@ -33,6 +34,12 @@ pub struct AppConfig {
     /// Missing in configs written before versioning existed, which reads as 0.
     #[serde(default)]
     pub schema_version: u32,
+    #[serde(default = "default_true")]
+    pub pause_on_battery: bool,
+}
+
+fn default_true() -> bool {
+    true
 }
 
 /// Results from scanning folders for supported files
@@ -56,6 +63,7 @@ pub struct AppState {
     cancel_download: Arc<AtomicBool>,
     /// Watches the selected folders while the indexer runs; dropping it stops watching.
     watcher: std::sync::Mutex<Option<watcher::FolderWatcher>>,
+    battery_override: Arc<AtomicBool>,
 }
 
 impl AppState {
@@ -85,6 +93,7 @@ impl Default for AppConfig {
             folders: Vec::new(),
             onboarding_complete: false,
             schema_version: SCHEMA_VERSION,
+            pause_on_battery: true,
         }
     }
 }
@@ -164,11 +173,33 @@ async fn clear_index(state: tauri::State<'_, AppState>) -> Result<(), String> {
 
 #[tauri::command]
 async fn save_config(folders: Vec<String>) -> Result<(), String> {
-    write_config(&AppConfig {
-        folders,
-        onboarding_complete: true,
-        schema_version: SCHEMA_VERSION,
-    })
+    // Keep other settings, like pause_on_battery.
+    let config = load_config().await?.unwrap_or_default();
+    write_config(&AppConfig { folders, onboarding_complete: true, schema_version: SCHEMA_VERSION, ..config })
+}
+
+#[tauri::command]
+async fn set_pause_on_battery(enabled: bool, state: tauri::State<'_, AppState>) -> Result<(), String> {
+    let config = load_config().await?.unwrap_or_default();
+    write_config(&AppConfig { pause_on_battery: enabled, ..config })?;
+    check_power(&state.indexer, &state.battery_override).await;
+    Ok(())
+}
+
+/// Pause the indexer on battery (if the setting is on) and resume it on AC.
+/// `battery_override` is set when the user resumes anyway, until plugged in.
+async fn check_power(indexer: &RwLock<Option<Indexer>>, battery_override: &AtomicBool) {
+    let on_battery = tokio::task::spawn_blocking(power::on_battery).await.unwrap_or(false);
+    if !on_battery {
+        battery_override.store(false, Ordering::Relaxed);
+    }
+    let setting = load_config().await.ok().flatten().map_or(true, |c| c.pause_on_battery);
+    let pause = on_battery && setting && !battery_override.load(Ordering::Relaxed);
+    if let Some(indexer) = indexer.read().await.as_ref() {
+        if let Err(e) = indexer.apply_battery_pause(pause).await {
+            eprintln!("Battery pause failed: {e}");
+        }
+    }
 }
 
 fn write_config(config: &AppConfig) -> Result<(), String> {
@@ -406,6 +437,7 @@ async fn start_indexing(
     *state.indexer.write().await = Some(indexer);
     let folder_watcher = watcher::start(&folders, state.indexer.clone(), db)?;
     *state.watcher.lock().unwrap_or_else(|e| e.into_inner()) = Some(folder_watcher);
+    check_power(&state.indexer, &state.battery_override).await;
 
     // Spawn a task to emit progress events to the frontend
     let app_handle = app.clone();
@@ -440,6 +472,10 @@ async fn pause_indexing(state: tauri::State<'_, AppState>) -> Result<(), String>
 async fn resume_indexing(state: tauri::State<'_, AppState>) -> Result<(), String> {
     let indexer_guard = state.indexer.read().await;
     if let Some(indexer) = indexer_guard.as_ref() {
+        // Resuming a battery pause means "keep going on battery this time".
+        if indexer.get_progress().await.paused_on_battery {
+            state.battery_override.store(true, Ordering::Relaxed);
+        }
         indexer.resume().await
     } else {
         Err("No indexing in progress".to_string())
@@ -505,6 +541,19 @@ pub fn run() {
             embedder: OnceCell::new(),
             cancel_download: Arc::new(AtomicBool::new(false)),
             watcher: std::sync::Mutex::new(None),
+            battery_override: Arc::new(AtomicBool::new(false)),
+        })
+        .setup(|app| {
+            let state = app.state::<AppState>();
+            let (indexer, battery_override) = (state.indexer.clone(), state.battery_override.clone());
+            // shortcut: polls every 30s; use an IOKit power-source notification if the delay matters.
+            tauri::async_runtime::spawn(async move {
+                loop {
+                    check_power(&indexer, &battery_override).await;
+                    tokio::time::sleep(std::time::Duration::from_secs(30)).await;
+                }
+            });
+            Ok(())
         })
         .invoke_handler(tauri::generate_handler![
             search,
@@ -516,6 +565,7 @@ pub fn run() {
             reset_app,
             clear_index,
             save_config,
+            set_pause_on_battery,
             load_config,
             pick_folder,
             scan_folders,
@@ -542,5 +592,7 @@ mod tests {
             serde_json::from_str(r#"{"folders":["/tmp"],"onboarding_complete":true}"#).unwrap();
         assert_eq!(old.schema_version, 0);
         assert!(old.schema_version < SCHEMA_VERSION);
+        // Configs from before the setting existed pause on battery.
+        assert!(old.pause_on_battery);
     }
 }

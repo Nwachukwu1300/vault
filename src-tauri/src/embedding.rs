@@ -40,6 +40,12 @@ pub fn document_prompt(title: Option<&str>, text: &str) -> String {
     format!("title: {} | text: {text}", title.unwrap_or("none"))
 }
 
+/// Threads per inference job: half the cores, so indexing leaves room for
+/// the UI and other apps.
+pub fn inference_threads() -> usize {
+    std::thread::available_parallelism().map_or(2, |n| n.get() / 2).max(1)
+}
+
 pub struct Embedder {
     text: Mutex<Session>,
     vision: Mutex<Session>,
@@ -65,6 +71,9 @@ impl Embedder {
             Session::builder(&env)
                 // ort's default auto-device policy would pick CoreML on macOS.
                 .and_then(|b| Ok(b.with_auto_device(AutoDevicePolicy::PreferCPU)?))
+                .and_then(|b| Ok(b.with_intra_threads(inference_threads())?))
+                // Idle threads sleep instead of spinning, which saves battery.
+                .and_then(|b| Ok(b.with_intra_op_spinning(false)?))
                 .and_then(|mut b| b.commit_from_file(models_dir.join(file)))
                 .map_err(|e| format!("Failed to load {file}: {e}"))
         };

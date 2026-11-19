@@ -1,14 +1,23 @@
 interface StatusIndicatorProps {
   isIndexing?: boolean;
   remaining?: number;
+  pausedOnBattery?: boolean;
   indexingComplete?: boolean;
 }
 
 function StatusIndicator({
   isIndexing = false,
   remaining = 0,
+  pausedOnBattery = false,
   indexingComplete = false,
 }: StatusIndicatorProps) {
+  if (isIndexing && pausedOnBattery) {
+    return (
+      <span role="status" className="text-xs text-zinc-400 dark:text-zinc-500">
+        Paused on battery
+      </span>
+    );
+  }
   if (isIndexing) {
     return (
       <div className="flex items-center gap-1.5 text-xs text-zinc-400 dark:text-zinc-500">
