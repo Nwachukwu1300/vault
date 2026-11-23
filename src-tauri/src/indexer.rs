@@ -502,7 +502,7 @@ async fn embed_file(file: &QueuedFile, file_name: &str, embedder: &Arc<Embedder>
 async fn out_of_date(database: &VectorDatabase, folders: &[String]) -> Result<(Vec<QueuedFile>, Vec<String>), String> {
     let mut stored = database.files_under(None).await?;
     let mut queued = Vec::new();
-    for folder in folders.iter().map(PathBuf::from).filter(|f| f.exists()) {
+    for folder in files::roots(folders) {
         for (path, priority, file_type) in files::walk(&folder) {
             let key = path.to_string_lossy().into_owned();
             let unchanged = stored.remove(&key).is_some_and(|mtime| Some(mtime) == mtime_ms(&path));
@@ -542,8 +542,9 @@ mod tests {
     #[tokio::test]
     async fn restart_resumes_unfinished_files() {
         let dir = tempfile::tempdir().unwrap();
-        let docs = dir.path().join("docs");
-        std::fs::create_dir(&docs).unwrap();
+        std::fs::create_dir(dir.path().join("docs")).unwrap();
+        // Rows are stored under real paths, as the scan writes them.
+        let docs = std::fs::canonicalize(dir.path().join("docs")).unwrap();
         for name in ["a.md", "b.md", "c.md", "d.md"] {
             std::fs::write(docs.join(name), "hello").unwrap();
         }

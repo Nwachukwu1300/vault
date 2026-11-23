@@ -121,6 +121,9 @@ pub struct FileMeta {
 pub struct VectorDatabase {
     files: Table,
     chunks: Table,
+    /// The indexer and the folder watcher both call finish_batch; two index
+    /// rebuilds at once conflict and one is lost.
+    finishing: tokio::sync::Mutex<()>,
 }
 
 fn ms() -> DataType {
@@ -186,7 +189,7 @@ impl VectorDatabase {
         };
         let files = open(FILES, files_schema()).await?;
         let chunks = open(CHUNKS, chunks_schema()).await?;
-        Ok(Self { files, chunks })
+        Ok(Self { files, chunks, finishing: tokio::sync::Mutex::new(()) })
     }
 
     pub async fn get_file(&self, path: &str) -> Result<Option<FileMeta>, String> {
@@ -382,6 +385,7 @@ impl VectorDatabase {
     /// After an indexing run: merge the many small writes into larger
     /// fragments, then rebuild the full-text indexes over the new rows.
     pub async fn finish_batch(&self) -> Result<(), String> {
+        let _one_at_a_time = self.finishing.lock().await;
         for (table, column) in [(&self.chunks, "text"), (&self.files, "file_name")] {
             table.optimize(OptimizeAction::All).await.map_err(err("Failed to compact table"))?;
             if table.count_rows(None).await.map_err(err("Failed to count"))? == 0 {
@@ -700,5 +704,20 @@ mod tests {
         drop(db);
         let db = VectorDatabase::open(dir.path().join("db")).await.unwrap();
         assert_eq!(db.count_chunks().await.unwrap(), 1);
+    }
+
+    /// The indexer and watcher can finish batches at the same moment.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn concurrent_finish_batches_both_succeed() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = std::sync::Arc::new(VectorDatabase::open(dir.path().join("db")).await.unwrap());
+        for round in 0..5 {
+            db.replace_file(&file_row(&format!("/f{round}.md"), 1, "h"), &[chunk_row(0, "quarterly budget")]).await.unwrap();
+            let (a, b) = (db.clone(), db.clone());
+            let (ra, rb) = tokio::join!(tokio::spawn(async move { a.finish_batch().await }), tokio::spawn(async move { b.finish_batch().await }));
+            ra.unwrap().unwrap();
+            rb.unwrap().unwrap();
+        }
+        assert_eq!(db.search_text("quarterly", 10).await.unwrap().len(), 5);
     }
 }

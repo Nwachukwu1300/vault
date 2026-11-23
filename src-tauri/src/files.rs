@@ -39,6 +39,13 @@ pub fn categorize_file(path: &Path) -> Option<(Priority, String)> {
 
 /// Inside one of `roots`, with no hidden or skipped component below the root.
 /// Works for files and folders, and for paths that no longer exist.
+/// The chosen folders as real paths (symlinks resolved), skipping missing
+/// ones. macOS reports file events by real path, so the scan, the stored
+/// rows and the watcher must all use the same form.
+pub fn roots(folders: &[String]) -> Vec<PathBuf> {
+    folders.iter().filter_map(|f| std::fs::canonicalize(f).ok()).collect()
+}
+
 pub fn in_scope(path: &Path, roots: &[PathBuf]) -> bool {
     roots.iter().any(|root| {
         path.strip_prefix(root)

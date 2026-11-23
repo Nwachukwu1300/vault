@@ -6,3 +6,4 @@ src-tauri/gen/schemas/
 .env.*
 .DS_Store
 .claude/settings.local.json
+.playwright-mcp/
