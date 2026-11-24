@@ -1,57 +1,104 @@
-VAULT — PROJECT CONTEXT FOR CLAUDE CODE
+# Vault: project context
 
-What Vault is
-Vault is a cross-platform desktop application (macOS first, Windows later) that replaces traditional filename-based file search with AI-powered semantic search. Instead of needing to remember what you named a file, you describe what it contains in natural language and Vault finds it. A photo of you and your team at dinner returns when you search "team dinner" even if the file is named IMG_4821.jpg. A PDF about quarterly budgets returns when you search "Q3 spending" even if it's named finance_final_v2.pdf.
-The core insight is that file search has always been metadata-dependent — name, date, tags — and Vault replaces that with content understanding using vector embeddings.
+## What Vault is
 
-The tech stack
+Vault is a macOS desktop app that finds files by what is inside them. You describe a file in plain words and Vault finds it, even if you don't remember its name. A photo of people at a meal comes up for "team dinner" even when it is called `IMG_4821.jpg`. A phrase from page 12 of a PDF brings up that PDF, open at page 12. A sentence someone said in a voice memo brings up the memo at that moment.
 
-App shell: Tauri (Rust backend, React + TypeScript frontend)
-Styling: Tailwind CSS, system fonts (SF Pro on macOS, Segoe UI on Windows)
-Vector database: LanceDB (embedded, local, stored as a folder on disk in the app's data directory)
-Embeddings: Google Gemini Embedding 2 API (gemini-embedding-2-preview)
-Transcription: Whisper.cpp (local, runs on device, no API calls)
-Platform: macOS first
+Everything runs on the Mac. There is no API key and no cloud service. The only network use is a one-time model download on first launch; after that Vault works with WiFi off.
 
+## Stack
 
-How each file type gets processed
-Images (jpg, jpeg, png, webp, heic) → sent directly to Gemini Embedding 2 API → vector stored in LanceDB
-Documents and PDFs (pdf, txt, md, docx) → sent directly to Gemini Embedding 2 API → vector stored in LanceDB
-Audio files (mp3, wav, m4a, aac) → transcribed locally using Whisper.cpp → transcript text sent to Gemini Embedding 2 API → vector stored in LanceDB
-Video files (mp4, mov) → audio track extracted → transcribed locally using Whisper.cpp → transcript text sent to Gemini Embedding 2 API → vector stored in LanceDB
-The reason audio and video go through Whisper first is to avoid the 80s audio cap in the Gemini API. Whisper handles files of any length by chunking, then the full transcript is embedded as text with no length constraint.
+- **App shell:** Tauri 2. Rust backend in `src-tauri/`, React + TypeScript + Tailwind frontend in `src/`.
+- **Embeddings:** EmbeddingGemma 2 (Google, Apache 2.0), q8 ONNX export, run on the CPU with ONNX Runtime through the `ort` crate. Text and images share one 768-dimension vector space, so a text query can match a photo directly.
+- **Transcription:** Whisper (`ggml-base.bin`) linked in through `whisper-rs` (whisper.cpp with Metal). Audio is decoded with `symphonia` and resampled with `rubato`; no ffmpeg.
+- **Storage:** LanceDB, embedded, a folder on disk. Holds vectors and a full-text (BM25) index.
+- **PDF text:** `pdf-extract`, run in a separate helper process.
 
-How search works
-The user types a natural language query. The query text is sent to Gemini Embedding 2 API with task_type set to RETRIEVAL_QUERY (this tells the model to optimise the vector for retrieval rather than storage). The returned query vector is compared against all stored vectors in LanceDB using cosine similarity. The top 20 closest matches are returned and rendered as file cards. The whole search operation should feel near-instant — under 500ms.
+## Where data lives
 
-The embedding vectors
-Gemini Embedding 2 produces 3072-dimension vectors. Each vector stored in LanceDB should be accompanied by: file path (full absolute path), file name, file type, last modified date, and the transcript text (for audio/video files, for future use). Use task_type RETRIEVAL_DOCUMENT when embedding files and RETRIEVAL_QUERY when embedding search queries — this asymmetric setup significantly improves retrieval quality.
+All under `~/Library/Application Support/com.vault.app/`:
 
-Re-indexing and the background daemon
-A file system watcher runs as long as the app is open. It monitors all folders the user has selected. When a new file is added, it gets queued and embedded. When a file is modified, its vector is updated. When a file is deleted, its vector is removed from LanceDB. File events should be debounced to avoid redundant processing when files are saved multiple times rapidly.
+- `models/`: downloaded model files (about 690 MB).
+- `lancedb/`: the index.
+- `config.json`: chosen folders, onboarding state, "pause on battery", and a schema version. If the stored schema version is older than the app's (`SCHEMA_VERSION` in `lib.rs`), the old index is deleted on start and the user is offered a rebuild.
 
-Initial indexing
-The first time a user indexes their files, there could be tens of thousands of files. The approach is: scan the filesystem first (fast, no API calls), count files by type, estimate time and API cost, show the user a summary screen before starting. Indexing then runs in priority order — Documents first (fastest), then Images, then Audio/Video last (slowest due to transcription). The app should be usable for document and image search within minutes even if audio/video is still processing.
+## First run
 
-API key model (MVP)
-For the MVP, the user provides their own Google Gemini API key. It is validated on first launch by making a lightweight test call to the API. It is stored securely using Tauri's secure storage (Keychain on macOS). The user should never have to enter it again after onboarding. When the product moves beyond MVP, this switches to the developer's own API key with a subscription model — but for now the user's key is used.
+1. **Welcome and folders** (`Onboarding.tsx`): the user picks one or more folders.
+2. **Model download** (`ModelDownload.tsx`, `models.rs`): the files in `models::MANIFEST` are fetched from Hugging Face at pinned revisions. Each file downloads to a `.part` file, resumes with an HTTP range request after a failure, retries up to 3 times, and is checked against its SHA256 before it is renamed into place. The download can be cancelled and picked up later.
+3. **Estimate** (`EstimateScreen.tsx`, `scan_folders` in `lib.rs`): file counts per type, a rough local indexing time and the index size on disk.
+4. **Indexing**, then search.
 
-Design language
+## How a file is indexed
 
-Follows system light/dark mode — no forced theme
-Finder-style layout: sidebar on left, results panel on right
-Single accent color: purple #7C3AED used sparingly — active sidebar item left border, search bar focus ring, progress indicators, primary buttons, file type pills
-System fonts throughout — SF Pro on macOS
-Functional and minimal — no decorative elements, no gradients, no animations beyond necessary transitions
-App name: Vault
+`files.rs` decides what is indexed: by extension (documents `pdf txt md docx`, images `jpg jpeg png webp heic`, audio `mp3 wav m4a aac`, video `mp4 mov`), skipping hidden files, Office `~$` lock files and folders like `node_modules`. Chosen folders are resolved to real paths (`files::roots`) because macOS reports file events by real path.
 
+The indexer (`indexer.rs`) works through a priority queue: documents first, then images, then audio and video, so the fast, common files become searchable first. For each file:
 
-What each stage delivers
-Stage 1: App shell with layout — nothing works, just the UI
-Stage 2: Onboarding — API key entry, validation, folder selection, persisted config
-Stage 3: File scanner — filesystem crawl, file categorisation, count and estimate screen
-Stage 4: Embedding pipeline — full processing pipeline, vectors in LanceDB
-Stage 5: Search — query embedding, LanceDB similarity search, results UI, file preview panel
-Stage 6: Background daemon — file watcher, automatic re-indexing
-Stage 7: Polish — progress UI, error handling, settings screen, performance, edge cases
-Each stage is independently testable. Do not start a stage until the previous one is confirmed working. If something in a previous stage needs to change to support the current stage, make that change explicitly rather than working around it.
+1. **Extract** (`extract.rs`):
+   - PDF: one text segment per page. Parsed in a helper process (see below). Pages with no text layer are skipped; a PDF with no text at all is recorded as failed with "No text found (needs OCR)" (OCR isn't built yet).
+   - DOCX: text from `word/document.xml`. TXT and MD: read as text.
+   - Audio and video: transcribed by Whisper into segments with start and end times (`transcription.rs`). Bounded to 2 hours and decoded in 30-second blocks so memory stays small.
+   - Images: no text; the image itself is embedded.
+2. **Chunk** (`chunker.rs`): about 450 tokens per chunk (measured with the model's tokenizer), 15% overlap, split at paragraphs, then sentences, then words. A chunk never spans two PDF pages, so a hit always reports the right page. Transcript chunks keep the time of their first segment.
+3. **Embed** (`embedding.rs`): documents as `title: {file name} | text: {chunk}`, queries as `task: search result | query: {q}`, images through the vision encoder with a 140-token budget. HEIC is converted with macOS `sips` first.
+4. **Store** (`database.rs`): the file's old chunks are deleted, the new chunks written in one batch, then the `files` row is upserted.
+
+After a run (and at each category boundary, so documents are searchable before media finishes) `finish_batch` compacts the tables and rebuilds the full-text indexes. Only one `finish_batch` runs at a time.
+
+Files whose modification time hasn't changed are skipped. If the time changed but the SHA256 content hash didn't, only the time is updated. Files that fail are stored with status `failed` and their error, and aren't retried until they change.
+
+### The PDF helper process
+
+PDFs come from anywhere and a crafted one can make a parser loop, overflow its stack or use huge amounts of memory. So the app re-runs its own binary with `--extract-pdf <path>` (`PDF_HELPER_ARG`, handled in `main.rs`). The child prints the pages as a JSON array and exits. If it crashes, or takes longer than 60 seconds, only that file fails; the child is killed and the app carries on. PDFs over 200 MB are skipped because pdf-extract loads the whole file. Inside unit tests the parse runs in-process instead, since the test binary can't act as the helper; `src-tauri/tests/pdf_helper.rs` tests the real helper.
+
+## The index: two tables
+
+**`files`**, one row per file:
+
+| Column | Meaning |
+|---|---|
+| `file_id` | first 32 hex chars of SHA256 of the path |
+| `file_path`, `file_name`, `file_type`, `extension` | where and what it is |
+| `size_bytes`, `last_modified` | from the file system |
+| `content_hash` | SHA256 of the contents |
+| `indexed_at` | when it was indexed |
+| `status`, `error` | `indexed` or `failed`, and why |
+
+**`chunks`**, one row per chunk:
+
+| Column | Meaning |
+|---|---|
+| `chunk_id`, `file_id`, `file_path`, `chunk_index` | which file and which piece |
+| `text` | the chunk text (empty for an image) |
+| `page` | PDF page, 1-based |
+| `start_ms`, `end_ms` | position in audio or video |
+| `vector` | 768 floats |
+
+Full-text indexes cover `chunks.text` and `files.file_name`. A vector (ANN) index is only built once `chunks` has 100,000 rows; below that a flat scan is fast enough. Every value put into a SQL filter goes through `sql_str()`, which escapes quotes.
+
+## Search
+
+`search.rs` runs three searches at the same time:
+
+1. **Filename:** full-text search over `files.file_name`.
+2. **Keyword:** BM25 full-text search over `chunks.text`.
+3. **Meaning:** the query is embedded and the nearest chunk vectors are found.
+
+The three ranked lists are merged with Reciprocal Rank Fusion (each list adds `1 / (60 + rank)` to a file's score), one result per file. An exact filename match (with or without extension, ignoring case) always ranks first. Each result carries the best chunk's snippet with matching words in `<mark>` (HTML-escaped, rendered as React text), plus its page or timestamp, and `match_kind` says which lists found it (for example `keyword+semantic`). Results can be filtered by file type (the sidebar categories).
+
+On a 10,000-file index (80,000 chunks, flat vector scan) search takes 151 to 164 ms median in a release build, against a 300 ms target.
+
+## Staying in sync
+
+- **Watcher** (`watcher.rs`): notify events debounced for 2 seconds. New and changed files are queued, deleted files are removed from both tables, and renamed files have their rows re-pointed without re-embedding.
+- **Launch catch-up** (`Indexer::reconcile` and `out_of_date` in `indexer.rs`): on start, every file whose stored modification time doesn't match is queued and rows for missing files are removed. This also resumes an indexing run that was interrupted by quitting, so no separate queue file is kept.
+
+## Laptop friendly
+
+- **Pause on battery** (on by default, in Settings): `power.rs` reads `pmset -g batt` every 30 seconds and when indexing starts. A failed read counts as AC power. Only battery pauses resume automatically, so a manual pause survives plugging in.
+- Inference uses half the CPU cores (ONNX and Whisper), and idle ONNX threads sleep instead of spinning.
+
+## Frontend
+
+`src/App.tsx` switches between onboarding, model download, estimate and the main view. The main view has a sidebar of categories (`Sidebar.tsx`), a debounced search bar (`SearchBar.tsx`), results with snippets and page or time badges (`SearchResults.tsx`), a preview panel with Open and Reveal in Finder (`PreviewPanel.tsx`), and an indexing status in the header. Progress arrives as Tauri events from the indexer.

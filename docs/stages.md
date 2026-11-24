@@ -1,99 +1,25 @@
-VAULT — BUILD STAGES
+# Vault: build stages
 
-Stage 1 — Project Scaffold
-Goal: Tauri app boots on macOS, window opens, Finder-style layout renders with sidebar and search bar. Nothing functional yet, just the shell.
-Tasks:
+The original Stages 1 to 4 built the app shell, onboarding, the folder scanner and a cloud-based indexer (Gemini embeddings). The local-first rework replaced that with the twelve phases below. All are done; each is one or more commits on `rework/local-first`.
 
-Initialise a new Tauri project with React + TypeScript frontend
-Set up Tailwind CSS with system font stack (SF Pro on macOS)
-Build the sidebar with sections: All Files, Images, Videos, Audio, Documents — each with a simple icon
-Build the main area with a prominent search bar (placeholder: "Search anything… try 'team dinner'")
-Apply subtle purple (#7C3AED) as the only accent color — used on active sidebar item left border and search bar focus ring
-App follows system light/dark mode
-Empty results area with centred message: "Start typing to search your files"
+| Phase | Goal | What was built | Commit |
+|---|---|---|---|
+| 1. Foundations | Current LanceDB and Arrow, safe schema changes | LanceDB 0.41, Arrow 58. `schema_version` in `config.json`; an older index is cleared on start and the user is offered a rebuild. | `f02ffa3` |
+| 2. Local embedding model | No cloud embeddings | EmbeddingGemma 2 q8 ONNX via `ort`, CPU only. Text and image embeddings in one 768-dim space, prompts from the model card. | `ac616d8` |
+| 3. Model download | Weights not bundled in the installer | `models.rs`: pinned URLs, progress events, resume, retry, SHA256 check, cancel. Commands `get_model_status`, `download_models`, `cancel_model_download`. | `0b0b8fc` |
+| 4. Transcription without user installs | No `whisper-cli` or ffmpeg on the user's Mac | `whisper-rs` linked in, `symphonia` decoding, `rubato` resampling, bounded memory. No sidecar binaries. | `39ed987`, `8acab12` |
+| 5. Extraction and chunking | Text with positions, chunks that fit the model | `extract.rs` (PDF per page, DOCX via `quick-xml`, TXT/MD, transcripts with times), `chunker.rs` (about 450 tokens, 15% overlap). PDFs parsed in a timed helper process. | `971a95f`, `99b1a2e` |
+| 6. Two-table schema | Many vectors per file, stored text | `files` and `chunks` tables, full-text indexes, mtime plus SHA256 skip rules, one write per file, compaction after each run, escaped filters. | `8982b8b` |
+| 7. Hybrid search | Search that exists and is fast | `search` command: filename, BM25 and vector search in parallel, Reciprocal Rank Fusion, exact filename first, snippets with page or time. `open_file`, `reveal_in_finder`. | `61dab89` |
+| 8. Search UI | Use search from the app | Debounced search with a stale-response guard, category filters, keyboard navigation, preview panel. 10k-file latency benchmark (151 to 164 ms medians). | `1c56411` |
+| 9. Onboarding without a key | No API key anywhere | Welcome, folders, model download, estimate (local time and index size), indexing. Documents first so the first search comes early. | `4668df2` |
+| 10. Folder watcher | Index stays fresh | 2 s debounced watcher: add, update, delete, rename without re-embedding. Launch reconcile. Shared skip rules in `files.rs`. "Index up to date" / "Indexing N files". | `4668df2`, `971e985` |
+| 11. Laptop friendly | Doesn't drain the battery or freeze the UI | Pause on battery (default on), half the cores for inference, resume after restart via the launch reconcile. | `5c4e85c` |
+| 12. Tests and docs | Proof and documentation | `tests/fixtures` (real PDF, DOCX, MD, JPEG, M4A, MP4), real-model test `search::tests::fixtures_end_to_end`, rewritten docs, `README.md`. | Phase 12 commit |
 
-Done when: App launches, layout matches the Finder-style mockup, sidebar items are clickable and change active state, no errors in console.
+## Known gaps
 
-Stage 2 — Onboarding Flow
-Goal: First-time user is guided to enter their Gemini API key, validate it, and select folders to index. App remembers this on relaunch.
-Tasks:
-
-Detect if this is a first launch (no stored config)
-Show onboarding screen: Vault wordmark, API key input field with a Validate button
-Call Gemini API with the key to verify it's valid, show success/error state
-Folder picker — user selects one or more folders to index
-Store API key and folder list securely using Tauri's secure storage
-On subsequent launches, skip onboarding and go straight to main app
-
-Done when: User can enter an API key, it gets validated against the real Gemini API, folders are selected, and on relaunch the app goes directly to the main screen with settings intact.
-
-Stage 3 — File Scanner
-Goal: App crawls the selected folders, identifies every file by type, counts them, and estimates indexing time and API cost. No embedding yet — purely the filesystem layer.
-Tasks:
-
-Rust backend crawls all selected folders recursively
-Categorise every file into: Images (jpg, jpeg, png, webp, heic), Videos (mp4, mov), Audio (mp3, wav, m4a, aac), Documents (pdf, txt, md, docx), Other (skip)
-Count files per category and total
-Estimate indexing time based on file counts (use conservative estimates: ~0.5s per image, ~2s per audio/video due to transcription, ~0.3s per document)
-Estimate API cost based on file counts and Gemini Embedding 2 pricing
-Surface this data to the frontend
-Show the estimate screen: file count breakdown, estimated time, estimated cost, "Indexing runs in the background. You can close the app.", Start Indexing button in purple
-
-Done when: Point app at a real folder, it correctly counts and categorises all files, estimate screen shows accurate breakdown, Start Indexing button is visible and clickable (doesn't do anything yet).
-
-Stage 4 — Embedding Pipeline
-Goal: Every file gets processed through the correct path and its vector gets stored in LanceDB. This is the core of the product.
-Tasks:
-
-Set up LanceDB as the local vector store — stored as a folder on disk in the app's data directory
-Build the embedding queue — a Rust async task queue that processes files in priority order: Documents first, then Images, then Audio/Video last
-Documents/Images/PDFs: send directly to Gemini Embedding 2 API, store the returned 3072-dimension vector in LanceDB alongside file path, file name, file type, last modified date
-Audio files: run through Whisper.cpp locally to transcribe to text first, then send transcript to Gemini Embedding 2 API, store vector
-Video files: extract audio track, run through Whisper.cpp to transcribe, send transcript to Gemini Embedding 2 API, store vector
-Handle API rate limiting with a queue throttle — no more than X requests per minute
-Handle errors gracefully — if a file fails, log it and continue, don't stop the whole queue
-Respect the Gemini API limits: images max 6 per request, video max 120s (use audio fallback regardless), audio max 80s (Whisper handles longer files by chunking)
-
-Done when: Run indexing on a test folder containing at least one image, one PDF, one audio file, and one video. All four produce vectors stored in LanceDB. Verify by querying LanceDB directly and confirming vectors exist for each file.
-
-Stage 5 — Search
-Goal: User types a natural language query, it gets embedded, LanceDB returns the closest matching files, results render as file cards in the UI.
-Tasks:
-
-On search input (debounced 300ms), send the query text to Gemini Embedding 2 API with task_type: RETRIEVAL_QUERY to get a query vector
-Run cosine similarity search against LanceDB, return top 20 results
-Render results as a grid of file cards — each card shows: thumbnail (for images), file type icon (for others), filename, file type pill (JPEG / PDF / MP4 etc.) in light purple, file path on hover
-Clicking a card opens a right-side preview panel: larger thumbnail or file icon, full filename, file path, date modified, file size, Open File button in purple
-Clicking Open File opens the file in the OS default app
-Empty state if no results: "No files found for '[query]'. Try different words."
-Filter by file type works — clicking Images in the sidebar filters results to images only
-
-Done when: Search "team dinner" and a photo of people eating returns even if the filename is IMG_4821.jpg. Search "budget" and a PDF with budget content returns. Results feel fast (under 500ms for the search itself).
-
-Stage 6 — Background Daemon
-Goal: App watches the indexed folders for changes and automatically re-indexes new, modified, or deleted files without any user action.
-Tasks:
-
-Use Tauri's file system watcher to monitor all indexed folders
-On new file detected: add to embedding queue, process through correct pipeline, add vector to LanceDB
-On file modified: re-embed and update the vector in LanceDB
-On file deleted: remove the vector from LanceDB
-Daemon runs as long as the app is open (including when minimised)
-Status indicator in the top right of the app: "Index up to date" normally, "Indexing 3 new files…" when processing
-Daemon should be lightweight — debounce file events so rapid changes (like saving a document multiple times) don't trigger multiple re-indexes
-
-Done when: Drop a new image into an indexed folder, wait a few seconds, search for something in that image — it shows up. Delete a file, search for it — it's gone from results.
-
-Stage 7 — Polish
-Goal: App feels complete, handles edge cases gracefully, and is ready to be used daily.
-Tasks:
-
-Indexing progress bar at the bottom of the window during initial index: "Indexing in progress — Audio files (340 remaining)" with thin purple progress bar, checkmarks for completed categories, Pause button
-Error states: what happens if the Gemini API key expires mid-index, if a file is corrupted, if LanceDB runs out of space
-Settings screen: change API key, add/remove folders, trigger manual re-index, see storage used by the index
-Onboarding edge case: user enters wrong API key, clear error message with a link to get a key
-App icon, proper macOS menu bar integration
-Performance: initial render under 200ms, search results under 500ms, no UI freezing during background indexing
-Test on a library of 10,000+ files and confirm nothing breaks
-
-Done when: App can be handed to someone with no context, they install it, complete onboarding, and find a file using natural language within 5 minutes. No crashes, no confusing states.
+- **OCR:** scanned PDF pages and text in images are not read yet. Pages without a text layer are skipped, and a PDF with no text at all is recorded as failed with "No text found (needs OCR)".
+- **Ask feature:** answering questions over the index (with an optional API key) is out of scope for this rework.
+- **Windows:** macOS only for now (`pmset`, `sips` and the app data paths are macOS specific).
+- **HE-AAC audio** isn't decoded by symphonia; such files are recorded as failed.

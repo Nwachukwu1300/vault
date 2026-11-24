@@ -308,13 +308,84 @@ mod tests {
         assert!(s.chars().count() < SNIPPET_CHARS + 40);
     }
 
+    /// Index `folder` with the real models into a database at `db_dir`.
+    async fn index_folder(folder: &std::path::Path, db_dir: &std::path::Path) -> (Arc<VectorDatabase>, Arc<Embedder>) {
+        let db = Arc::new(VectorDatabase::open(db_dir.to_path_buf()).await.unwrap());
+        let embedder = Arc::new(Embedder::load(&crate::models::models_dir()).unwrap());
+        let mut indexer = crate::indexer::Indexer::new(db.clone(), embedder.clone());
+        indexer.reconcile(&[folder.to_string_lossy().into_owned()]).await.unwrap();
+        let mut rx = indexer.start();
+        while let Some(p) = rx.recv().await {
+            assert!(p.last_error.is_none(), "{:?}", p.last_error);
+            if !p.is_indexing {
+                break;
+            }
+        }
+        (db, embedder)
+    }
+
+    async fn print_search(db: Arc<VectorDatabase>, embedder: Arc<Embedder>, q: &str) -> Vec<SearchResult> {
+        let start = std::time::Instant::now();
+        let r = search(&db, embedder, q, None, 10).await.unwrap();
+        println!("{q:?} ({:?}):", start.elapsed());
+        for x in &r {
+            println!(
+                "  {} [{}] p{:?} t{:?} {:.4} {}",
+                x.file_name, x.match_kind, x.page, x.start_ms, x.score, x.snippet
+            );
+        }
+        r
+    }
+
+    /// Phase 12: the committed files in tests/fixtures, indexed with the real
+    /// models. Each query must put the right file in the top 3.
+    /// Run with `cargo test --lib fixtures_end_to_end -- --ignored --nocapture`.
+    #[tokio::test]
+    #[ignore]
+    async fn fixtures_end_to_end() {
+        let fixtures = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../tests/fixtures");
+        let dir = tempfile::tempdir().unwrap();
+        let folder = dir.path().join("fixtures");
+        std::fs::create_dir(&folder).unwrap();
+        // The README names the files and the query phrases, so it stays out.
+        for entry in std::fs::read_dir(&fixtures).unwrap() {
+            let path = entry.unwrap().path();
+            let name = path.file_name().unwrap();
+            if name != "README.md" {
+                std::fs::copy(&path, folder.join(name)).unwrap();
+            }
+        }
+        let (db, embedder) = index_folder(&folder, &dir.path().join("db")).await;
+        let run = |q: &'static str| print_search(db.clone(), embedder.clone(), q);
+        let top3 = |r: &[SearchResult], name: &str| -> SearchResult {
+            r.iter().take(3).find(|x| x.file_name == name).unwrap_or_else(|| panic!("{name} not in top 3")).clone()
+        };
+
+        let r = run("garden_plan.docx").await;
+        assert_eq!(r[0].file_name, "garden_plan.docx");
+        assert!(r[0].match_kind.starts_with("filename"));
+
+        let hit = top3(&run("derailleur").await, "bike_repair.md");
+        assert!(hit.snippet.contains("<mark>derailleur</mark>"), "{}", hit.snippet);
+
+        // No shared words: the photo has no text, so only its meaning matches.
+        top3(&run("team dinner").await, "IMG_4821.jpg");
+
+        let hit = top3(&run("copper weathervane").await, "lighthouse_log.pdf");
+        assert_eq!(hit.page, Some(12));
+
+        let hit = top3(&run("water the orchids").await, "voice_memo.m4a");
+        assert!(hit.start_ms.is_some());
+        let hit = top3(&run("glaze the blue vases").await, "pottery_clip.mp4");
+        assert!(hit.start_ms.is_some());
+    }
+
     /// Full pipeline with the real models: index a folder, then search it.
     /// Run with `cargo test --release end_to_end -- --ignored --nocapture`.
     /// Set VAULT_TEST_IMAGE to a cat photo to include the image check.
     #[tokio::test]
     #[ignore]
     async fn end_to_end_search() {
-        use crate::indexer::Indexer;
         let dir = tempfile::tempdir().unwrap();
         let docs = dir.path().join("docs");
         std::fs::create_dir(&docs).unwrap();
@@ -332,30 +403,8 @@ mod tests {
             std::fs::copy(img, docs.join("photo.jpg")).unwrap();
         }
 
-        let db = Arc::new(VectorDatabase::open(dir.path().join("db")).await.unwrap());
-        let embedder = Arc::new(Embedder::load(&crate::models::models_dir()).unwrap());
-        let mut indexer = Indexer::new(db.clone(), embedder.clone());
-        indexer.reconcile(&[docs.to_string_lossy().into_owned()]).await.unwrap();
-        let mut rx = indexer.start();
-        while let Some(p) = rx.recv().await {
-            assert!(p.last_error.is_none(), "{:?}", p.last_error);
-            if !p.is_indexing {
-                break;
-            }
-        }
-
-        let run = |q: &'static str| {
-            let (db, e) = (db.clone(), embedder.clone());
-            async move {
-                let start = std::time::Instant::now();
-                let r = search(&db, e, q, None, 10).await.unwrap();
-                println!("{q:?} ({:?}):", start.elapsed());
-                for x in &r {
-                    println!("  {} [{}] p{:?} {:.4} {}", x.file_name, x.match_kind, x.page, x.score, x.snippet);
-                }
-                r
-            }
-        };
+        let (db, embedder) = index_folder(&docs, &dir.path().join("db")).await;
+        let run = |q: &'static str| print_search(db.clone(), embedder.clone(), q);
 
         let r = run("trip").await;
         assert_eq!(r[0].file_name, "trip.md");
