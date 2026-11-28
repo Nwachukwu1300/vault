@@ -37,7 +37,8 @@
       "icons/icon.png"
     ],
     "macOS": {
-      "signingIdentity": "-"
+      "signingIdentity": "-",
+      "minimumSystemVersion": "13.4"
     }
   },
   "plugins": {}

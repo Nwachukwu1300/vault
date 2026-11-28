@@ -12,7 +12,7 @@ How it works in one paragraph: files are split into text chunks (or embedded dir
 
 ## Install
 
-Download the latest `.dmg` from [Releases](https://github.com/Nwachukwu1300/vault/releases). Vault runs on Macs with Apple Silicon (M1 or newer).
+Download the latest `.dmg` from [Releases](https://github.com/Nwachukwu1300/vault/releases). Vault runs on Macs with Apple Silicon (M1 or newer) and macOS 13.4 Ventura or later.
 
 1. Open the `.dmg` and drag Vault into Applications.
 2. Open Vault. macOS says it "could not verify" the app, because Vault isn't signed with a paid Apple certificate yet. Click Done.
