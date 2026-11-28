@@ -9,12 +9,16 @@ on:
 permissions:
   contents: write
 
+# Third-party actions are pinned to commit SHAs: this job can write releases
+# and builds the file people install.
 jobs:
   release:
     # macos-latest is Apple Silicon, so the build is aarch64 only
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
 
       - name: Tag matches app version
         run: test "$GITHUB_REF_NAME" = "v$(jq -r .version src-tauri/tauri.conf.json)"
@@ -29,16 +33,16 @@ jobs:
       # lance crates generate code with prost-build, which needs protoc
       - run: brew install protobuf
 
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
 
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: src-tauri
 
       # Ad-hoc signed (tauri.conf.json signingIdentity "-"), not notarized.
       # To notarize later, add APPLE_CERTIFICATE, APPLE_CERTIFICATE_PASSWORD,
       # APPLE_SIGNING_IDENTITY, APPLE_ID, APPLE_PASSWORD and APPLE_TEAM_ID here.
-      - uses: tauri-apps/tauri-action@v0
+      - uses: tauri-apps/tauri-action@84b9d35b5fc46c1e45415bdb6144030364f7ebc5 # v0.6.2
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         with:
