@@ -1,0 +1,57 @@
+name: Release
+
+# Push a tag like v0.1.0 to build Vault and attach the .dmg to a draft
+# release. Drafts stay private until published on GitHub.
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    # macos-latest is Apple Silicon, so the build is aarch64 only
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Tag matches app version
+        run: test "$GITHUB_REF_NAME" = "v$(jq -r .version src-tauri/tauri.conf.json)"
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - run: npm ci
+
+      # lance crates generate code with prost-build, which needs protoc
+      - run: brew install protobuf
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+
+      # Ad-hoc signed (tauri.conf.json signingIdentity "-"), not notarized.
+      # To notarize later, add APPLE_CERTIFICATE, APPLE_CERTIFICATE_PASSWORD,
+      # APPLE_SIGNING_IDENTITY, APPLE_ID, APPLE_PASSWORD and APPLE_TEAM_ID here.
+      - uses: tauri-apps/tauri-action@v0
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        with:
+          tagName: ${{ github.ref_name }}
+          releaseName: Vault ${{ github.ref_name }}
+          releaseDraft: true
+          prerelease: false
+          releaseBody: |
+            Vault for Macs with Apple Silicon (M1 or newer).
+
+            **Install**
+            1. Open the `.dmg` and drag Vault into Applications.
+            2. Open Vault. macOS says it "could not verify" the app, because Vault isn't signed with a paid Apple certificate yet. Click Done.
+            3. Go to System Settings > Privacy & Security, scroll down, click **Open Anyway** next to Vault, and confirm with your password. You only do this once.
+
+            On first launch Vault downloads its AI models (about 690 MB). After that, everything runs on your Mac and works offline.

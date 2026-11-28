@@ -101,3 +101,12 @@ Short records of choices made during the local first rework. Newest at the botto
 - **Location:** the real-model test is an ignored unit test inside the crate (`search::tests::fixtures_end_to_end`), not a file in `src-tauri/tests/`. In an integration test the library is built without `cfg(test)`, so PDF parsing would spawn `current_exe()`, which is the test binary, as the helper and fail. The helper itself is covered by `src-tauri/tests/pdf_helper.rs`. It is ignored by default because it needs the downloaded models.
 - **Fair queries:** none of the text fixtures contain "team" or "dinner", so the photo can only match "team dinner" by meaning. The README is left out of the indexed copy because it names the files and phrases.
 - **Assertions:** each query must put its file in the top 3 (the exact filename query must be first), with `page == Some(12)` for the PDF phrase and a `start_ms` for the transcript phrases.
+
+## Distribution (unsigned for now)
+
+- **GitHub Releases, not the App Store.** The App Store sandbox conflicts with watching any chosen folder, re-running the app as the PDF helper, and calling `pmset` and `sips`.
+- **Ad-hoc signed, not notarized** (`bundle.macOS.signingIdentity: "-"`), so there's no $99 Apple Developer fee yet. Testers clear Apple's "could not verify" warning once with **Open Anyway** in Privacy & Security. With no signature at all, Apple Silicon Macs call a downloaded app "damaged" and offer no way past it. To notarize later, add the `APPLE_*` secrets listed in `release.yml`; nothing else changes.
+- **Tag-driven drafts:** pushing `vX.Y.Z` builds on GitHub's macOS runner and attaches the `.dmg` to a draft release, so nothing goes public until it's published by hand. The workflow refuses a tag that doesn't match `version` in `tauri.conf.json`.
+- **Apple Silicon only:** GitHub's `macos-latest` runner is arm64 and Vault hasn't been tested on Intel Macs.
+- **Content security policy:** `default-src 'self' ipc: http://ipc.localhost`, so the window can only load the app's own files and talk to its backend. The frontend loads nothing external. `devCsp` is off so Vite's dev server keeps working.
+- **Not yet:** auto-updates, Intel or universal builds, a Homebrew cask.

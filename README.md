@@ -10,6 +10,25 @@ Everything runs on your Mac: no account, no API key, no cloud. After a one-time 
 
 How it works in one paragraph: files are split into text chunks (or embedded directly, for images), turned into vectors by EmbeddingGemma 2 running locally, and stored in LanceDB with a full-text index. A search runs filename, keyword and meaning search at once and merges them, with an exact filename match always first. A folder watcher keeps the index up to date. Details are in [`docs/context.md`](docs/context.md), the build history in [`docs/stages.md`](docs/stages.md), and the reasons behind choices in [`docs/decisions.md`](docs/decisions.md).
 
+## Install
+
+Download the latest `.dmg` from [Releases](https://github.com/Nwachukwu1300/vault/releases). Vault runs on Macs with Apple Silicon (M1 or newer).
+
+1. Open the `.dmg` and drag Vault into Applications.
+2. Open Vault. macOS says it "could not verify" the app, because Vault isn't signed with a paid Apple certificate yet. Click Done.
+3. Go to System Settings > Privacy & Security, scroll down, click **Open Anyway** next to Vault, and confirm with your password. You only do this once.
+
+Terminal alternative to steps 2 and 3: `xattr -dr com.apple.quarantine /Applications/Vault.app`.
+
+On first launch Vault downloads its models (about 690 MB). After that it works offline.
+
+## Releasing
+
+1. Bump `version` in `src-tauri/tauri.conf.json` and commit it to `main`.
+2. Tag and push: `git tag v0.2.0 && git push origin v0.2.0` (the tag must be `v` plus that version, or the workflow stops).
+3. `.github/workflows/release.yml` builds the app and attaches `Vault_<version>_aarch64.dmg` to a **draft** release (about 30 to 40 minutes).
+4. Check the draft on GitHub's Releases page, then click Publish.
+
 ## Requirements
 
 - macOS (developed and tested on Apple Silicon)
