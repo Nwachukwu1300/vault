@@ -5,6 +5,11 @@ on:
     branches: [main]
   pull_request:
 
+# Same macOS target as release builds (tauri.conf.json minimumSystemVersion),
+# so C/C++ deps that need a newer SDK fail here, not at release time.
+env:
+  MACOSX_DEPLOYMENT_TARGET: "13.4"
+
 jobs:
   build-and-test:
     # macOS: the app targets macOS first and uses the apple-native keyring
