@@ -13,26 +13,43 @@ crate-type = ["staticlib", "cdylib", "rlib"]
 tauri-build = { version = "2", features = [] }
 
 [dependencies]
+notify-debouncer-full = "0.5"
 tauri = { version = "2", features = [] }
 tauri-plugin-dialog = "2"
 tauri-plugin-fs = "2"
 tauri-plugin-notification = "2"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-reqwest = { version = "0.12", features = ["json", "multipart"] }
+reqwest = { version = "0.12", features = ["json", "stream"] }
 tokio = { version = "1", features = ["full", "sync"] }
 keyring = { version = "3", features = ["apple-native", "sync-secret-service"] }
 dirs = "5"
 walkdir = "2"
-lancedb = "0.5"
-arrow-array = "51"
-arrow-schema = "51"
+lancedb = "0.41"
+arrow-array = "58"
+arrow-schema = "58"
 futures = "0.3"
 chrono = { version = "0.4.35", features = ["serde"] }
-base64 = "0.21"
 uuid = { version = "1", features = ["v4"] }
 zip = "0.6"
+ort = "=2.0.0-rc.15"
+tokenizers = { version = "0.23", default-features = false, features = ["onig"] }
+image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp"] }
+quick-xml = "0.42"
+sha2 = "0.10"
+whisper-rs = { version = "0.16", features = ["metal"] }
+symphonia = { version = "0.6", default-features = false, features = ["aac", "isomp4", "mp3", "wav", "pcm"] }
+rubato = "5"
+pdf-extract = "0.12"
 
 [features]
 default = ["custom-protocol"]
 custom-protocol = ["tauri/custom-protocol"]
+
+[dev-dependencies]
+tempfile = "3"
+
+# Dependencies (LanceDB/DataFusion especially) carry gigabytes of debug info
+# we never step through; dropping it keeps target/ small and links fast.
+[profile.dev.package."*"]
+debug = false

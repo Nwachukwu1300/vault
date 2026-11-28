@@ -3,52 +3,19 @@
 //! This module manages the file indexing queue with priority-based processing.
 //! Files are processed in order: Documents first, then Images, then Audio/Video.
 
-use crate::database::{FileRecord, VectorDatabase};
-use crate::embedding::{EmbeddingClient, TaskType};
-use crate::transcription::{transcribe_audio, transcribe_video};
+use crate::database::{file_id, ChunkRow, FileRow, VectorDatabase, STATUS_FAILED, STATUS_INDEXED};
+use crate::embedding::Embedder;
+use crate::chunker::{chunk, TARGET_TOKENS};
+use crate::extract::extract;
+use crate::files;
 use chrono::Utc;
 use serde::{Deserialize, Serialize};
-use std::collections::VecDeque;
+use std::collections::{HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
-use tokio::sync::{mpsc, RwLock};
+use tokio::sync::{mpsc, Notify, RwLock};
 use tokio::time::sleep;
-use walkdir::WalkDir;
-
-// ============================================================================
-// RATE LIMITING CONFIGURATION
-// ============================================================================
-// Adjust these values based on your Gemini API quota.
-// Default: 60 requests per minute (1 request per second)
-// ============================================================================
-const REQUESTS_PER_MINUTE: u32 = 60;
-const MIN_REQUEST_INTERVAL_MS: u64 = (60_000 / REQUESTS_PER_MINUTE as u64) + 50; // Add 50ms buffer
-
-/// Directories to skip during indexing
-const SKIP_DIRECTORIES: &[&str] = &[
-    ".venv",
-    "venv",
-    "node_modules",
-    ".git",
-    ".svn",
-    "__pycache__",
-    ".cache",
-    ".npm",
-    ".cargo",
-    "target",
-    "build",
-    "dist",
-    ".next",
-    ".nuxt",
-    "vendor",
-    "Pods",
-    ".gradle",
-    ".idea",
-    ".vscode",
-    "Library",
-    ".Trash",
-];
 
 /// Priority levels for processing (lower = higher priority)
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -93,6 +60,8 @@ pub struct QueuedFile {
 pub struct IndexingProgress {
     pub is_indexing: bool,
     pub is_paused: bool,
+    /// Paused automatically because the Mac is on battery.
+    pub paused_on_battery: bool,
     pub current_category: Option<FileCategory>,
     pub documents_total: u32,
     pub documents_done: u32,
@@ -111,6 +80,7 @@ impl Default for IndexingProgress {
         Self {
             is_indexing: false,
             is_paused: false,
+            paused_on_battery: false,
             current_category: None,
             documents_total: 0,
             documents_done: 0,
@@ -146,21 +116,24 @@ pub enum IndexerCommand {
 /// The main indexer that manages the embedding pipeline
 pub struct Indexer {
     database: Arc<VectorDatabase>,
-    api_key: String,
+    embedder: Arc<Embedder>,
     progress: Arc<RwLock<IndexingProgress>>,
     command_tx: Option<mpsc::Sender<IndexerCommand>>,
     queue: Arc<RwLock<VecDeque<QueuedFile>>>,
+    /// Wakes the idle worker when files are queued.
+    wake: Arc<Notify>,
 }
 
 impl Indexer {
     /// Create a new indexer
-    pub fn new(database: Arc<VectorDatabase>, api_key: String) -> Self {
+    pub fn new(database: Arc<VectorDatabase>, embedder: Arc<Embedder>) -> Self {
         Self {
             database,
-            api_key,
+            embedder,
             progress: Arc::new(RwLock::new(IndexingProgress::default())),
             command_tx: None,
             queue: Arc::new(RwLock::new(VecDeque::new())),
+            wake: Arc::new(Notify::new()),
         }
     }
 
@@ -169,67 +142,55 @@ impl Indexer {
         self.progress.read().await.clone()
     }
 
-    /// Scan folders and build the queue
-    pub async fn scan_and_queue(&self, folders: &[String]) -> Result<(), String> {
-        let mut documents = Vec::new();
-        let mut images = Vec::new();
-        let mut audio = Vec::new();
-        let mut videos = Vec::new();
+    /// Bring the index in line with the folders: queue files that are new
+    /// or whose mtime changed, and forget files that are gone or no longer
+    /// inside a selected folder. Catches changes made while Vault was closed.
+    pub async fn reconcile(&self, folders: &[String]) -> Result<(), String> {
+        let (queued, gone) = out_of_date(&self.database, folders).await?;
+        for path in &gone {
+            self.database.delete_under(path).await?;
+        }
+        if !gone.is_empty() {
+            self.database.finish_batch().await?;
+        }
+        self.enqueue(queued).await;
+        Ok(())
+    }
 
-        for folder in folders {
-            let folder_path = PathBuf::from(folder);
-            if !folder_path.exists() {
+    /// Add files to the queue in priority order and wake the worker.
+    /// Files already waiting are not added twice.
+    pub async fn enqueue(&self, files: Vec<QueuedFile>) {
+        if files.is_empty() {
+            return;
+        }
+        let mut queue = self.queue.write().await;
+        let mut progress = self.progress.write().await;
+        if !progress.is_indexing {
+            // A fresh run: count from zero so "N files left" is right.
+            *progress = IndexingProgress {
+                is_paused: progress.is_paused,
+                paused_on_battery: progress.paused_on_battery,
+                ..Default::default()
+            };
+        }
+        let mut waiting: HashSet<PathBuf> = queue.iter().map(|f| f.path.clone()).collect();
+        for file in files {
+            if !waiting.insert(file.path.clone()) {
                 continue;
             }
-
-            for entry in WalkDir::new(&folder_path)
-                .follow_links(true)
-                .into_iter()
-                .filter_entry(|e| !should_skip_dir(e.path()))
-                .filter_map(|e| e.ok())
-            {
-                let path = entry.path();
-                if path.is_dir() {
-                    continue;
-                }
-
-                if let Some((priority, file_type)) = categorize_file(path) {
-                    let queued = QueuedFile {
-                        path: path.to_path_buf(),
-                        priority,
-                        file_type,
-                    };
-
-                    match priority {
-                        Priority::Document => documents.push(queued),
-                        Priority::Image => images.push(queued),
-                        Priority::Audio => audio.push(queued),
-                        Priority::Video => videos.push(queued),
-                    }
-                }
+            match file.priority {
+                Priority::Document => progress.documents_total += 1,
+                Priority::Image => progress.images_total += 1,
+                Priority::Audio => progress.audio_total += 1,
+                Priority::Video => progress.videos_total += 1,
             }
+            queue.push_back(file);
         }
-
-        // Update progress totals
-        {
-            let mut progress = self.progress.write().await;
-            progress.documents_total = documents.len() as u32;
-            progress.images_total = images.len() as u32;
-            progress.audio_total = audio.len() as u32;
-            progress.videos_total = videos.len() as u32;
-        }
-
-        // Build queue in priority order
-        {
-            let mut queue = self.queue.write().await;
-            queue.clear();
-            queue.extend(documents);
-            queue.extend(images);
-            queue.extend(audio);
-            queue.extend(videos);
-        }
-
-        Ok(())
+        // Stable sort keeps arrival order within a priority.
+        queue.make_contiguous().sort_by_key(|f| f.priority);
+        progress.is_indexing = true;
+        drop((queue, progress));
+        self.wake.notify_one();
     }
 
     /// Start the indexing process
@@ -240,24 +201,21 @@ impl Indexer {
         self.command_tx = Some(cmd_tx);
 
         let database = self.database.clone();
-        let api_key = self.api_key.clone();
+        let embedder = self.embedder.clone();
         let progress = self.progress.clone();
         let queue = self.queue.clone();
+        let wake = self.wake.clone();
 
         tokio::spawn(async move {
-            let client = EmbeddingClient::new(api_key);
             let mut paused = false;
-
-            // Set indexing started
-            {
-                let mut p = progress.write().await;
-                p.is_indexing = true;
-                p.is_paused = false;
-            }
+            let mut last_priority = None;
+            // Something was written since the last finish_batch.
+            let mut dirty = false;
+            let mut pending: Option<IndexerCommand> = None;
 
             loop {
-                // Check for commands (non-blocking)
-                match cmd_rx.try_recv() {
+                // Check for commands (non-blocking), or one received while idle.
+                match pending.take().map(Ok).unwrap_or_else(|| cmd_rx.try_recv()) {
                     Ok(IndexerCommand::Pause) => {
                         paused = true;
                         let mut p = progress.write().await;
@@ -270,11 +228,17 @@ impl Indexer {
                         paused = false;
                         let mut p = progress.write().await;
                         p.is_paused = false;
+                        p.paused_on_battery = false;
                         let progress_clone = p.clone();
                         drop(p);
                         let _ = progress_tx.send(progress_clone).await;
                     }
                     Ok(IndexerCommand::Stop) => {
+                        if dirty {
+                            if let Err(e) = database.finish_batch().await {
+                                eprintln!("Failed to finalize index: {e}");
+                            }
+                        }
                         let mut p = progress.write().await;
                         p.is_indexing = false;
                         let progress_clone = p.clone();
@@ -298,6 +262,16 @@ impl Indexer {
 
                 match next_file {
                     Some(file) => {
+                        // A category just finished: rebuild the keyword index so
+                        // documents are searchable before slow media is done.
+                        if dirty && last_priority.is_some_and(|p| p != file.priority) {
+                            if let Err(e) = database.finish_batch().await {
+                                eprintln!("Failed to finalize index: {e}");
+                            }
+                        }
+                        last_priority = Some(file.priority);
+                        dirty = true;
+
                         // Update current file in progress
                         {
                             let mut p = progress.write().await;
@@ -309,7 +283,7 @@ impl Indexer {
 
                         // Process the file
                         println!("Indexing: {}", file.path.display());
-                        let result = process_file(&file, &client, &database).await;
+                        let result = process_file(&file, &embedder, &database).await;
                         if result.is_ok() {
                             println!("  ✓ Success");
                         }
@@ -333,12 +307,17 @@ impl Indexer {
                         };
 
                         let _ = progress_tx.send(progress_clone).await;
-
-                        // Rate limiting - wait between API calls
-                        sleep(Duration::from_millis(MIN_REQUEST_INTERVAL_MS)).await;
                     }
                     None => {
-                        // Queue is empty, indexing complete
+                        // Queue is empty: compact and rebuild text indexes
+                        // so search sees everything just added.
+                        if dirty {
+                            if let Err(e) = database.finish_batch().await {
+                                eprintln!("Failed to finalize index: {e}");
+                            }
+                            dirty = false;
+                        }
+                        last_priority = None;
                         let progress_clone = {
                             let mut p = progress.write().await;
                             p.is_indexing = false;
@@ -347,7 +326,11 @@ impl Indexer {
                             p.clone()
                         };
                         let _ = progress_tx.send(progress_clone).await;
-                        break;
+                        // Idle until the watcher queues files or a command arrives.
+                        tokio::select! {
+                            _ = wake.notified() => {}
+                            cmd = cmd_rx.recv() => pending = Some(cmd.unwrap_or(IndexerCommand::Stop)),
+                        }
                     }
                 }
             }
@@ -364,6 +347,22 @@ impl Indexer {
                 .map_err(|_| "Failed to send pause command".to_string())
         } else {
             Err("Indexer not running".to_string())
+        }
+    }
+
+    /// Pause when `on_battery` says so, and resume only pauses made here, so
+    /// a manual pause survives plugging in.
+    pub async fn apply_battery_pause(&self, pause: bool) -> Result<(), String> {
+        let mut p = self.progress.write().await;
+        if pause && !p.is_paused {
+            p.paused_on_battery = true;
+            drop(p);
+            self.pause().await
+        } else if !pause && p.paused_on_battery {
+            drop(p);
+            self.resume().await
+        } else {
+            Ok(())
         }
     }
 
@@ -390,107 +389,197 @@ impl Indexer {
     }
 }
 
-/// Process a single file through the appropriate pipeline
+/// Chunks embedded per model call; bigger batches pad more for little gain on CPU.
+const EMBED_BATCH: usize = 16;
+
+/// Index one file. Unchanged files are skipped; a file whose bytes didn't
+/// change but whose mtime did only gets its mtime updated. Failures are
+/// recorded on the file's row so they show up later and aren't retried
+/// until the file changes.
 async fn process_file(
     file: &QueuedFile,
-    client: &EmbeddingClient,
+    embedder: &Arc<Embedder>,
     database: &VectorDatabase,
 ) -> Result<(), String> {
     let path = &file.path;
-
-    // Check if file still exists
-    if !path.exists() {
-        return Err("File no longer exists".to_string());
-    }
-
-    // Get file metadata
-    let metadata = std::fs::metadata(path)
-        .map_err(|e| format!("Failed to read metadata: {}", e))?;
-
-    let last_modified = metadata
-        .modified()
-        .map(|t| t.duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as i64)
-        .unwrap_or_else(|_| Utc::now().timestamp_millis());
-
-    // Check if file is already indexed with same modification time
-    if let Ok(Some(existing_modified)) = database.get_last_modified(path.to_str().unwrap()).await {
-        if existing_modified == last_modified {
-            return Ok(()); // Already up to date
-        }
-    }
-
-    // Process based on file type
-    let (vector, transcript) = match file.priority {
-        Priority::Document => {
-            let vector = client.embed_document(path, TaskType::RetrievalDocument).await?;
-            (vector, String::new())
-        }
-        Priority::Image => {
-            let vector = client.embed_image(path, TaskType::RetrievalDocument).await?;
-            (vector, String::new())
-        }
-        Priority::Audio => {
-            let transcript = transcribe_audio(path).await?;
-            let vector = client.embed_text(&transcript, TaskType::RetrievalDocument).await?;
-            (vector, transcript)
-        }
-        Priority::Video => {
-            let transcript = transcribe_video(path).await?;
-            let vector = client.embed_text(&transcript, TaskType::RetrievalDocument).await?;
-            (vector, transcript)
-        }
+    let path_str = path.to_string_lossy().into_owned();
+    let metadata = match std::fs::metadata(path) {
+        Ok(m) => m,
+        // Deleted while it waited in the queue; the watcher removes its rows.
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(format!("Failed to read metadata: {e}")),
     };
+    let last_modified = mtime_ms(path).unwrap_or_else(|| Utc::now().timestamp_millis());
 
-    // Create the record
-    let record = FileRecord {
-        file_path: path.to_str().unwrap().to_string(),
-        file_name: path.file_name()
-            .and_then(|n| n.to_str())
-            .unwrap_or("unknown")
-            .to_string(),
+    let existing = database.get_file(&path_str).await?;
+    if existing.as_ref().is_some_and(|e| e.last_modified == last_modified) {
+        return Ok(());
+    }
+    let content_hash = hash_file(path).await?;
+    if let Some(e) = &existing {
+        if e.content_hash == content_hash && e.status == STATUS_INDEXED {
+            return database.touch(&e.file_id, last_modified).await;
+        }
+    }
+
+    let file_name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    let mut row = FileRow {
+        file_id: file_id(&path_str),
+        file_path: path_str,
+        file_name: file_name.clone(),
         file_type: file.file_type.clone(),
+        extension: path.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default(),
+        size_bytes: metadata.len() as i64,
         last_modified,
-        transcript,
-        vector,
+        content_hash,
+        indexed_at: Utc::now().timestamp_millis(),
+        status: STATUS_INDEXED.into(),
+        error: None,
     };
 
-    // Insert or update in database
-    if database.exists(path.to_str().unwrap()).await? {
-        database.update(record).await
-    } else {
-        database.insert(record).await
+    match embed_file(file, &file_name, embedder).await {
+        Ok(chunks) => database.replace_file(&row, &chunks).await,
+        Err(e) => {
+            row.status = STATUS_FAILED.into();
+            row.error = Some(e.clone());
+            database.replace_file(&row, &[]).await?;
+            Err(e)
+        }
     }
 }
 
-/// Categorize a file and return its priority and type
-fn categorize_file(path: &Path) -> Option<(Priority, String)> {
-    let extension = path.extension()?.to_str()?.to_lowercase();
-
-    match extension.as_str() {
-        // Documents
-        "pdf" | "txt" | "md" | "docx" => Some((Priority::Document, extension)),
-        // Images
-        "jpg" | "jpeg" | "png" | "webp" | "heic" => Some((Priority::Image, extension)),
-        // Audio
-        "mp3" | "wav" | "m4a" | "aac" => Some((Priority::Audio, extension)),
-        // Video
-        "mp4" | "mov" => Some((Priority::Video, extension)),
-        // Skip everything else
-        _ => None,
+/// Extract, chunk and embed. Images become a single chunk with no text.
+async fn embed_file(file: &QueuedFile, file_name: &str, embedder: &Arc<Embedder>) -> Result<Vec<ChunkRow>, String> {
+    let extracted = extract(&file.path, file.priority).await?;
+    let is_image = file.priority == Priority::Image;
+    if extracted.segments.is_empty() && !is_image {
+        return Err(match file.priority {
+            Priority::Audio | Priority::Video => "No speech found".into(),
+            _ if extracted.needs_ocr => "No text found (needs OCR)".into(),
+            _ => "No text found".into(),
+        });
     }
+
+    let embedder = embedder.clone();
+    let path = file.path.clone();
+    let title = file_name.to_string();
+    // Inference is CPU-bound; keep it off the async runtime.
+    tokio::task::spawn_blocking(move || {
+        if is_image {
+            let vector = embedder.embed_image(&path)?;
+            return Ok(vec![ChunkRow {
+                chunk_index: 0,
+                text: String::new(),
+                page: None,
+                start_ms: None,
+                end_ms: None,
+                vector,
+            }]);
+        }
+        let chunks = chunk(&extracted.segments, &|t| embedder.count_tokens(t), TARGET_TOKENS);
+        let mut rows = Vec::with_capacity(chunks.len());
+        for batch in chunks.chunks(EMBED_BATCH) {
+            let docs: Vec<(Option<&str>, &str)> = batch.iter().map(|c| (Some(title.as_str()), c.text.as_str())).collect();
+            let vectors = embedder.embed_documents(&docs)?;
+            rows.extend(batch.iter().zip(vectors).map(|(c, vector)| ChunkRow {
+                chunk_index: c.index,
+                text: c.text.clone(),
+                page: c.page,
+                start_ms: c.start_ms,
+                end_ms: c.end_ms,
+                vector,
+            }));
+        }
+        Ok(rows)
+    })
+    .await
+    .map_err(|e| format!("Indexing task failed: {e}"))?
 }
 
-/// Check if a directory should be skipped during indexing
-fn should_skip_dir(path: &Path) -> bool {
-    if let Some(name) = path.file_name().and_then(|n| n.to_str()) {
-        // Skip hidden directories (starting with .)
-        if name.starts_with('.') && name != "." && name != ".." {
-            return true;
-        }
-        // Skip known directories that shouldn't be indexed
-        if SKIP_DIRECTORIES.contains(&name) {
-            return true;
+/// Files on disk that aren't stored with a matching mtime (new, changed, or
+/// never finished because the app quit), and stored paths no longer on disk.
+/// This is what makes indexing resume after a restart without a saved queue.
+async fn out_of_date(database: &VectorDatabase, folders: &[String]) -> Result<(Vec<QueuedFile>, Vec<String>), String> {
+    let mut stored = database.files_under(None).await?;
+    let mut queued = Vec::new();
+    for folder in files::roots(folders) {
+        for (path, priority, file_type) in files::walk(&folder) {
+            let key = path.to_string_lossy().into_owned();
+            let unchanged = stored.remove(&key).is_some_and(|mtime| Some(mtime) == mtime_ms(&path));
+            if !unchanged {
+                queued.push(QueuedFile { path, priority, file_type });
+            }
         }
     }
-    false
+    // Whatever is left in `stored` wasn't found on disk.
+    Ok((queued, stored.into_keys().collect()))
+}
+
+async fn hash_file(path: &Path) -> Result<String, String> {
+    let path = path.to_path_buf();
+    tokio::task::spawn_blocking(move || {
+        use sha2::{Digest, Sha256};
+        let mut f = std::fs::File::open(&path).map_err(|e| format!("Failed to open file: {e}"))?;
+        let mut hasher = Sha256::new();
+        std::io::copy(&mut f, &mut hasher).map_err(|e| format!("Failed to read file: {e}"))?;
+        Ok(format!("{:x}", hasher.finalize()))
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+/// A file's modification time in Unix milliseconds, as stored in the index.
+fn mtime_ms(path: &std::path::Path) -> Option<i64> {
+    let t = std::fs::metadata(path).ok()?.modified().ok()?;
+    Some(t.duration_since(std::time::UNIX_EPOCH).ok()?.as_millis() as i64)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Quit after 2 of 4 files: the next launch queues only the other 2.
+    #[tokio::test]
+    async fn restart_resumes_unfinished_files() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir(dir.path().join("docs")).unwrap();
+        // Rows are stored under real paths, as the scan writes them.
+        let docs = std::fs::canonicalize(dir.path().join("docs")).unwrap();
+        for name in ["a.md", "b.md", "c.md", "d.md"] {
+            std::fs::write(docs.join(name), "hello").unwrap();
+        }
+        let db = VectorDatabase::open(dir.path().join("db")).await.unwrap();
+        for name in ["a.md", "b.md"] {
+            let path = docs.join(name).to_string_lossy().into_owned();
+            let last_modified = mtime_ms(&docs.join(name)).unwrap();
+            let row = FileRow { file_id: file_id(&path), file_path: path, last_modified, ..row_template() };
+            db.replace_file(&row, &[]).await.unwrap();
+        }
+        // A file indexed earlier and since deleted is reported as gone.
+        let ghost = docs.join("e.md").to_string_lossy().into_owned();
+        let row = FileRow { file_id: file_id(&ghost), file_path: ghost.clone(), last_modified: 1, ..row_template() };
+        db.replace_file(&row, &[]).await.unwrap();
+
+        let (queued, gone) = out_of_date(&db, &[docs.to_string_lossy().into_owned()]).await.unwrap();
+        let mut names: Vec<_> = queued.iter().map(|f| f.path.file_name().unwrap().to_owned()).collect();
+        names.sort();
+        assert_eq!(names, ["c.md", "d.md"]);
+        assert_eq!(gone, [ghost]);
+    }
+
+    fn row_template() -> FileRow {
+        FileRow {
+            file_id: String::new(),
+            file_path: String::new(),
+            file_name: "e.md".into(),
+            file_type: "md".into(),
+            extension: "md".into(),
+            size_bytes: 5,
+            last_modified: 1,
+            content_hash: "x".into(),
+            indexed_at: 1,
+            status: STATUS_INDEXED.into(),
+            error: None,
+        }
+    }
 }

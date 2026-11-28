@@ -96,7 +96,7 @@ function IndexingProgressBar({
         {/* Progress info */}
         <div className="flex items-center gap-4">
           <span className="text-sm text-zinc-700 dark:text-zinc-300">
-            {progress.is_paused ? "Paused" : `Indexing in progress — ${getCategoryLabel()}`}
+            {progress.paused_on_battery ? "Paused on battery" : progress.is_paused ? "Paused" : `Indexing in progress — ${getCategoryLabel()}`}
           </span>
 
           {/* Category indicators */}

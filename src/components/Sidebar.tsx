@@ -6,7 +6,7 @@ interface SidebarProps {
   onCategoryChange: (category: FileCategory) => void;
 }
 
-const AllFilesIcon = () => (
+export const AllFilesIcon = () => (
   <svg
     width="18"
     height="18"
@@ -25,7 +25,7 @@ const AllFilesIcon = () => (
   </svg>
 );
 
-const ImagesIcon = () => (
+export const ImagesIcon = () => (
   <svg
     width="18"
     height="18"
@@ -42,7 +42,7 @@ const ImagesIcon = () => (
   </svg>
 );
 
-const VideosIcon = () => (
+export const VideosIcon = () => (
   <svg
     width="18"
     height="18"
@@ -58,7 +58,7 @@ const VideosIcon = () => (
   </svg>
 );
 
-const AudioIcon = () => (
+export const AudioIcon = () => (
   <svg
     width="18"
     height="18"
@@ -75,7 +75,7 @@ const AudioIcon = () => (
   </svg>
 );
 
-const DocumentsIcon = () => (
+export const DocumentsIcon = () => (
   <svg
     width="18"
     height="18"

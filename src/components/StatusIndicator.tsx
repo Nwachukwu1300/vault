@@ -1,12 +1,23 @@
 interface StatusIndicatorProps {
   isIndexing?: boolean;
+  remaining?: number;
+  pausedOnBattery?: boolean;
   indexingComplete?: boolean;
 }
 
 function StatusIndicator({
   isIndexing = false,
+  remaining = 0,
+  pausedOnBattery = false,
   indexingComplete = false,
 }: StatusIndicatorProps) {
+  if (isIndexing && pausedOnBattery) {
+    return (
+      <span role="status" className="text-xs text-zinc-400 dark:text-zinc-500">
+        Paused on battery
+      </span>
+    );
+  }
   if (isIndexing) {
     return (
       <div className="flex items-center gap-1.5 text-xs text-zinc-400 dark:text-zinc-500">
@@ -30,7 +41,9 @@ function StatusIndicator({
             d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z"
           />
         </svg>
-        <span>Indexing in progress...</span>
+        <span role="status">
+          {remaining > 0 ? `Indexing ${remaining} ${remaining === 1 ? "file" : "files"}` : "Indexing..."}
+        </span>
       </div>
     );
   }
