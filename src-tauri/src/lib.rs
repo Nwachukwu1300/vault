@@ -150,7 +150,7 @@ async fn reset_app(state: tauri::State<'_, AppState>) -> Result<(), String> {
     Ok(())
 }
 
-/// Clear just the index database (keep API key and config)
+/// Clear just the index database (keep config)
 #[tauri::command]
 async fn clear_index(state: tauri::State<'_, AppState>) -> Result<(), String> {
     state.stop_background().await;

@@ -1,53 +1,132 @@
+<div align="center">
+
+<img src="src-tauri/icons/icon.png" width="112" alt="Vault icon">
+
 # Vault
 
-Vault is a macOS app that finds files by what is inside them. Type what you remember ("team dinner", "the clause about late fees", "when Sam talked about the budget") and Vault finds the photo, the PDF page or the moment in a recording, whatever the file is called.
+**Find any file by describing what's inside it.**
 
-Everything runs on your Mac: no account, no API key, no cloud. After a one-time model download, search works offline.
+Type *"team dinner"* and get the photo called `IMG_4821.jpg`.<br>
+Type *"the clause about late fees"* and land on page 12 of the contract.<br>
+Type *"when Priya mentioned ramen"* and jump to 12:34 in the recording.
 
-- **Documents:** PDF (per page), DOCX, TXT, Markdown
-- **Images:** JPEG, PNG, WebP, HEIC, matched by what they show
-- **Audio and video:** MP3, WAV, M4A, AAC, MP4, MOV, transcribed on device and matched by what is said, with a timestamp
+[![Latest release](https://img.shields.io/github/v/release/Nwachukwu1300/vault?label=download&color=7C3AED)](https://github.com/Nwachukwu1300/vault/releases/latest)
+[![CI](https://github.com/Nwachukwu1300/vault/actions/workflows/ci.yml/badge.svg)](https://github.com/Nwachukwu1300/vault/actions/workflows/ci.yml)
+![macOS 13.4+ on Apple Silicon](https://img.shields.io/badge/macOS-13.4%2B%20%C2%B7%20Apple%20Silicon-black?logo=apple)
+![100% on-device](https://img.shields.io/badge/AI-100%25%20on--device-7C3AED)
+[![MIT licence](https://img.shields.io/badge/licence-MIT-blue)](LICENSE)
 
-How it works in one paragraph: files are split into text chunks (or embedded directly, for images), turned into vectors by EmbeddingGemma 2 running locally, and stored in LanceDB with a full-text index. A search runs filename, keyword and meaning search at once and merges them, with an exact filename match always first. A folder watcher keeps the index up to date. Details are in [`docs/context.md`](docs/context.md), the build history in [`docs/stages.md`](docs/stages.md), and the reasons behind choices in [`docs/decisions.md`](docs/decisions.md).
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/search-dark.png">
+  <img src="docs/screenshots/search-light.png" alt="Vault searching for 'team dinner': a photo, page 12 of a PDF, a moment in a recording and a video all match" width="860">
+</picture>
+
+<sub>The real app, searching sample files.</sub>
+
+</div>
+
+---
+
+## Why Vault
+
+Finder search only knows file names. You don't remember file names. You remember **what was in the file**.
+
+| | |
+|---|---|
+| 🔍 **Search by meaning** | Describe it in your own words. Vault matches the idea, not just the letters, so "team dinner" finds a photo of people eating together even with no words in common. |
+| 🖼️ **Sees your photos** | Images are matched by what they show. No tags, no captions, no albums. |
+| 🎙️ **Hears your recordings** | Audio and video are transcribed on your Mac, and results jump to the exact moment something was said. |
+| 📄 **Knows the page** | PDF results tell you which page matched, not just which file. |
+| 🔒 **Nothing leaves your Mac** | No account, no API key, no cloud, no telemetry. After a one-time model download it works with Wi-Fi off. |
+| ⚡ **Fast and always current** | Results while you type (151 to 164 ms on a 10,000-file index). A folder watcher picks up new, changed and deleted files on its own. |
+| 🔋 **Laptop friendly** | Indexing pauses on battery and uses half your cores, so your Mac stays quiet and responsive. |
+
+**Understands:** PDF · DOCX · TXT · Markdown · JPEG · PNG · WebP · HEIC · MP3 · WAV · M4A · AAC · MP4 · MOV
 
 ## Install
 
-Download the latest `.dmg` from [Releases](https://github.com/Nwachukwu1300/vault/releases). Vault runs on Macs with Apple Silicon (M1 or newer) and macOS 13.4 Ventura or later.
+> **Requires** a Mac with Apple Silicon (M1 or newer) and macOS 13.4 Ventura or later.
 
-1. Open the `.dmg` and drag Vault into Applications.
-2. Open Vault. macOS says it "could not verify" the app, because Vault isn't signed with a paid Apple certificate yet. Click Done.
-3. Go to System Settings > Privacy & Security, scroll down, click **Open Anyway** next to Vault, and confirm with your password. You only do this once.
+1. Download `Vault_<version>_aarch64.dmg` from the [latest release](https://github.com/Nwachukwu1300/vault/releases/latest).
+2. Open it and drag **Vault** into **Applications**.
+3. Open Vault. macOS says it *"could not verify"* the app. That's because Vault isn't signed with a paid Apple certificate yet, not because anything is wrong. Click **Done**.
+4. Open **System Settings → Privacy & Security**, scroll down, click **Open Anyway** next to Vault, and confirm with your password. You only do this once.
 
-Terminal alternative to steps 2 and 3: `xattr -dr com.apple.quarantine /Applications/Vault.app`.
+<details>
+<summary>Prefer the terminal?</summary>
 
-On first launch Vault downloads its models (about 690 MB). After that it works offline.
+Replace steps 3 and 4 with:
 
-## Releasing
+```sh
+xattr -dr com.apple.quarantine /Applications/Vault.app
+```
+</details>
 
-1. Bump `version` in `src-tauri/tauri.conf.json` and commit it to `main`.
-2. Tag and push: `git tag v0.2.0 && git push origin v0.2.0` (the tag must be `v` plus that version, or the workflow stops).
-3. `.github/workflows/release.yml` builds the app and attaches `Vault_<version>_aarch64.dmg` to a **draft** release (about 30 to 40 minutes).
-4. Check the draft on GitHub's Releases page, then click Publish.
+On first launch, pick the folders to search. Vault downloads its AI models (about 690 MB, once), shows how long indexing will take, and starts. Documents become searchable first, then photos, then audio and video.
 
-## Requirements
+<div align="center">
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/estimate-dark.png">
+  <img src="docs/screenshots/estimate-light.png" alt="Vault's indexing estimate: file counts by type, estimated time and index size" width="640">
+</picture>
+</div>
 
-- macOS (developed and tested on Apple Silicon)
-- [Rust](https://rustup.rs) (stable) and Node.js 22
-- `cmake` (builds whisper.cpp) and `protoc` (LanceDB code generation): `brew install cmake protobuf`
-- About 1 GB of free space for the models
+## How it works
 
-## Run in development
+```mermaid
+flowchart LR
+    F["📁 Your folders"] --> X{"Extract"}
+    X -->|"PDF pages, DOCX, text"| C["Chunks of ~450 tokens"]
+    X -->|"Audio and video"| W["Whisper transcript<br/>with timestamps"] --> C
+    X -->|"Photos"| E
+    C --> E["EmbeddingGemma 2<br/>on-device"]
+    E --> DB[("LanceDB<br/>vectors + full-text index")]
+
+    Q["⌨️ Your query"] --> N["Filename"] & K["Keyword"] & M["Meaning"]
+    DB -.-> N & K & M
+    N & K & M --> R["Rank fusion"] --> OUT["Results with<br/>page or timestamp"]
+```
+
+1. **Extract.** PDFs are read page by page, documents as text, and audio and video are transcribed by Whisper with timestamps.
+2. **Embed.** Text is split into chunks of about 450 tokens that never span two PDF pages. Each chunk, and each photo, becomes a 768-number "meaning vector" from [EmbeddingGemma 2](https://huggingface.co/google/embeddinggemma-2) running on your CPU. Text and images share the same space, so words can match pictures.
+3. **Store.** Everything lives in a local [LanceDB](https://lancedb.com) database: one table of files and one of chunks, with vectors and a full-text index.
+4. **Search.** Every query runs three searches at once (file name, keywords and meaning) and merges them with [Reciprocal Rank Fusion](https://plg.uwaterloo.ca/~gvcormac/cormacksigir09-rrf.pdf). An exact file name always comes first.
+5. **Stay in sync.** A folder watcher updates the index within seconds of a change, and a catch-up pass on launch handles anything that changed while Vault was closed.
+
+### Built with
+
+| Layer | Tech |
+|---|---|
+| App shell | [Tauri 2](https://tauri.app) (Rust) |
+| Interface | React, TypeScript, Tailwind CSS |
+| Embeddings | EmbeddingGemma 2, q8 ONNX via [`ort`](https://ort.pyke.io) (ONNX Runtime, CPU) |
+| Transcription | [whisper.cpp](https://github.com/ggml-org/whisper.cpp) via `whisper-rs` (Metal), audio decoded by `symphonia` |
+| Database | LanceDB: vector search plus BM25 full-text search |
+| PDF text | `pdf-extract`, run in a separate helper process |
+
+The full architecture is in [`docs/context.md`](docs/context.md), the build history in [`docs/stages.md`](docs/stages.md), and the reasoning behind every choice in [`docs/decisions.md`](docs/decisions.md).
+
+## Privacy
+
+Vault makes exactly one kind of network request: downloading its model files from Hugging Face on first launch. Each URL is pinned to a fixed commit and every file is checked against a SHA256 hash. After that, indexing and search never touch the network. Your files, the index and your searches stay in `~/Library/Application Support/com.vault.app`. **Reset** in Settings deletes the index and settings (your files are never touched).
+
+## Development
+
+You need Rust (stable), Node.js 22, and `brew install cmake protobuf`.
 
 ```sh
 npm install
-npm run tauri dev
+npm run tauri dev      # run the app with hot reload
+npm run build          # typecheck and build the frontend only
+npm run tauri build    # release app bundle and .dmg
 ```
 
-The first Rust build takes a while (LanceDB, ONNX Runtime and whisper.cpp are large). `npm run build` typechecks and builds the frontend only. `npm run tauri build` makes a release app bundle.
+The first Rust build is slow: LanceDB, ONNX Runtime and whisper.cpp are big. Development builds download the models through the same in-app flow as releases, so there are no setup scripts.
 
-## First launch and the model download
+<details>
+<summary><b>The model download</b></summary>
 
-Model weights are not in the repo or the installer. On first launch, after you pick folders, the app downloads them itself (`src-tauri/src/models.rs`). There are no download scripts; development builds use the same in-app flow.
+Model weights aren't in the repo or the installer. On first launch the app downloads them itself (`src-tauri/src/models.rs`):
 
 | File | Size |
 |---|---|
@@ -56,21 +135,23 @@ Model weights are not in the repo or the installer. On first launch, after you p
 | EmbeddingGemma 2 tokenizer | 32 MB |
 | Whisper base (`ggml-base.bin`) | 148 MB |
 
-They go to `~/Library/Application Support/com.vault.app/models`. Each URL is pinned to a Hugging Face commit and each file has a SHA256 in `models::MANIFEST`. A download streams into a `.part` file, resumes from where it stopped after a network error or a quit, retries 3 times, and is only moved into place once its checksum matches. Once all files are present, Vault never needs the network again.
+They go to `~/Library/Application Support/com.vault.app/models`. Each URL is pinned to a Hugging Face commit and each file has a SHA256 in `models::MANIFEST`. A download streams into a `.part` file, resumes after a network error or a quit, retries 3 times, and is only moved into place once its checksum matches.
+</details>
 
-The index is stored in `~/Library/Application Support/com.vault.app/lancedb` and settings in `config.json` next to it. "Reset" in Settings deletes the settings and the index but keeps the downloaded models.
+<details>
+<summary><b>The PDF helper process</b></summary>
 
-## The PDF helper process
-
-A malformed or hostile PDF can make a parser hang, crash or use huge amounts of memory. So Vault never parses PDFs in the app process. For each PDF it re-runs its own binary as a short-lived helper:
+A malformed or hostile PDF can make a parser hang, crash or eat memory, so Vault never parses PDFs in the app process. For each PDF it re-runs its own binary as a short-lived helper:
 
 ```sh
 vault --extract-pdf /path/to/file.pdf   # prints the pages as a JSON array of strings
 ```
 
-`main.rs` handles that argument before starting the app. If the helper crashes or runs past 60 seconds it is killed and only that file is marked failed. PDFs over 200 MB are skipped. There is no separate sidecar binary to ship or sign: it's the same executable.
+`main.rs` handles that argument before starting the app. If the helper crashes or runs past 60 seconds it's killed, and only that file is marked as failed. PDFs over 200 MB are skipped. There's no separate binary to ship or sign: it's the same executable.
+</details>
 
-## Tests
+<details>
+<summary><b>Tests</b></summary>
 
 From `src-tauri/`:
 
@@ -81,7 +162,7 @@ cargo test                    # both
 cargo clippy
 ```
 
-Some tests need the downloaded models (run the app once, or `real_manifest_downloads` below) or are slow, so they are `#[ignore]`d. Run each by name:
+Tests that need the downloaded models, or are slow, are `#[ignore]`d. Run each by name:
 
 ```sh
 cargo test --lib <name> -- --ignored --nocapture
@@ -89,14 +170,28 @@ cargo test --lib <name> -- --ignored --nocapture
 
 | Test | What it checks |
 |---|---|
-| `fixtures_end_to_end` | Indexes the real files in `tests/fixtures` and checks that an exact filename, a keyword, a meaning-only query ("team dinner" finds `IMG_4821.jpg`), a phrase from page 12 of a PDF (reported as page 12) and phrases spoken in an audio clip and a video (with timestamps) each find the right file in the top 3. |
-| `end_to_end_search` | A small generated corpus through the whole pipeline. Set `VAULT_TEST_IMAGE` to a cat photo to add an image check. |
+| `fixtures_end_to_end` | Indexes the real files in `tests/fixtures` and checks that an exact file name, a keyword, a meaning-only query ("team dinner" finds `IMG_4821.jpg`), a phrase from page 12 of a PDF (reported as page 12) and phrases spoken in an audio clip and a video (with timestamps) each find the right file in the top 3. |
+| `end_to_end_search` | A small generated set of files through the whole pipeline. Set `VAULT_TEST_IMAGE` to a cat photo to add an image check. |
 | `watcher_battery_and_restart_end_to_end` | Folder watcher: new, renamed and deleted files, ignored folders, battery pause and resume, changes made while closed. |
 | `transcribes_wav_and_m4a` | Whisper on speech made with macOS `say`. |
 | `matches_model_card_reference` | Embedding scores match the model card's reference values. |
 | `real_manifest_downloads` | Downloads every model file and checks its SHA256 (about 690 MB). |
 | `search_latency_10k_files` | Search speed on a 10,000-file index. Run in release mode: `cargo test --release --lib search_latency_10k_files -- --ignored --nocapture` |
 
-The fixtures, their sources and licences are listed in [`tests/fixtures/README.md`](tests/fixtures/README.md).
+The fixtures, their sources and licences are listed in [`tests/fixtures/README.md`](tests/fixtures/README.md). CI runs `npm run build`, `cargo test` and `cargo clippy` on macOS for every pull request. Ignored tests don't run in CI.
+</details>
 
-CI (`.github/workflows/ci.yml`) runs `npm run build`, `cargo test` and `cargo clippy` on macOS for every pull request. Ignored tests don't run in CI.
+<details>
+<summary><b>Releasing</b></summary>
+
+1. Bump `version` in `src-tauri/tauri.conf.json` and commit it to `main`.
+2. Tag and push: `git tag v0.2.0 && git push origin v0.2.0`. The tag must be `v` plus that version, or the workflow stops.
+3. `.github/workflows/release.yml` builds the app on GitHub's Apple Silicon runner and attaches `Vault_<version>_aarch64.dmg` to a **draft** release (about 40 minutes).
+4. Check the draft on the Releases page, then click **Publish**.
+
+Releases are ad-hoc signed, not notarized. Adding the `APPLE_*` secrets listed in `release.yml` would make macOS open Vault with no warning at all.
+</details>
+
+## Licence
+
+[MIT](LICENSE). The AI models are downloaded from their publishers and come with their own licences: see the [EmbeddingGemma 2](https://huggingface.co/google/embeddinggemma-2) and [Whisper](https://github.com/openai/whisper) pages.
