@@ -74,17 +74,21 @@ On first launch, pick the folders to search. Vault downloads its AI models (abou
 ## How it works
 
 ```mermaid
-flowchart LR
-    F["📁 Your folders"] --> X{"Extract"}
-    X -->|"PDF pages, DOCX, text"| C["Chunks of ~450 tokens"]
-    X -->|"Audio and video"| W["Whisper transcript<br/>with timestamps"] --> C
-    X -->|"Photos"| E
-    C --> E["EmbeddingGemma 2<br/>on-device"]
-    E --> DB[("LanceDB<br/>vectors + full-text index")]
-
-    Q["⌨️ Your query"] --> N["Filename"] & K["Keyword"] & M["Meaning"]
-    DB -.-> N & K & M
-    N & K & M --> R["Rank fusion"] --> OUT["Results with<br/>page or timestamp"]
+flowchart TB
+    subgraph IDX["Indexing: in the background, on your Mac"]
+        direction LR
+        F["📁 Your folders"] --> X{"Extract"}
+        X -->|"PDF pages, DOCX, text"| C["Text chunks"]
+        X -->|"Audio, video"| W["Whisper transcript"] --> C
+        X -->|"Photos"| E["EmbeddingGemma 2"]
+        C --> E
+        E --> DB[("LanceDB")]
+    end
+    subgraph SRCH["Searching: as you type"]
+        direction LR
+        Q["⌨️ Your query"] --> N["Filename"] & K["Keyword"] & M["Meaning"] --> R["Rank fusion"] --> OUT["Results with<br/>page or timestamp"]
+    end
+    IDX --> SRCH
 ```
 
 1. **Extract.** PDFs are read page by page, documents as text, and audio and video are transcribed by Whisper with timestamps.
