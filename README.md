@@ -1,8 +1,11 @@
 <div align="center">
 
-<img src="src-tauri/icons/icon.png" width="112" alt="Vault icon">
-
-# Vault
+<h1>
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/brand/vault-logo-horizontal-white.svg">
+    <img src="docs/brand/vault-logo-horizontal-artifact.svg" alt="Vault" width="300">
+  </picture>
+</h1>
 
 **Find any file by describing what's inside it.**
 
@@ -10,10 +13,10 @@ Type *"team dinner"* and get the photo called `IMG_4821.jpg`.<br>
 Type *"the clause about late fees"* and land on page 12 of the contract.<br>
 Type *"when Priya mentioned ramen"* and jump to 12:34 in the recording.
 
-[![Latest release](https://img.shields.io/github/v/release/Nwachukwu1300/vault?label=download&color=7C3AED)](https://github.com/Nwachukwu1300/vault/releases/latest)
+[![Latest release](https://img.shields.io/github/v/release/Nwachukwu1300/vault?label=download&color=3B1A6B)](https://github.com/Nwachukwu1300/vault/releases/latest)
 [![CI](https://github.com/Nwachukwu1300/vault/actions/workflows/ci.yml/badge.svg)](https://github.com/Nwachukwu1300/vault/actions/workflows/ci.yml)
 ![macOS 13.4+ on Apple Silicon](https://img.shields.io/badge/macOS-13.4%2B%20%C2%B7%20Apple%20Silicon-black?logo=apple)
-![100% on-device](https://img.shields.io/badge/AI-100%25%20on--device-7C3AED)
+![100% on-device](https://img.shields.io/badge/AI-100%25%20on--device-3B1A6B)
 [![MIT licence](https://img.shields.io/badge/licence-MIT-blue)](LICENSE)
 
 <picture>
@@ -195,6 +198,12 @@ The fixtures, their sources and licences are listed in [`tests/fixtures/README.m
 
 Releases are ad-hoc signed, not notarized. Adding the `APPLE_*` secrets listed in `release.yml` would make macOS open Vault with no warning at all.
 </details>
+
+## The logo
+
+<img src="docs/brand/vault-construction.gif" alt="The Vault mark being constructed: a V with a keyhole cut from its centre, drawn on a 9:8 grid" width="360">
+
+A V with a keyhole cut through it, built on a 9:8 grid. The full animation, the construction drawing and every logo file are in [`docs/brand`](docs/brand) ([watch the video](docs/brand/vault-keyhole-symbol-poster-clean.mp4)).
 
 ## Licence
 

@@ -18,9 +18,10 @@ export default {
       },
       colors: {
         accent: {
-          DEFAULT: "#7C3AED",
-          light: "#EDE9FE",
-          dark: "#6D28D9",
+          // Set in src/index.css so dark mode can use a lighter shade.
+          DEFAULT: "rgb(var(--accent) / <alpha-value>)",
+          light: "rgb(var(--accent-light) / <alpha-value>)",
+          dark: "rgb(var(--accent-dark) / <alpha-value>)",
         },
       },
     },
