@@ -9,6 +9,19 @@
   text-rendering: optimizeLegibility;
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
+
+  /* Brand purple #3B1A6B, from docs/brand */
+  --accent: 59 26 107;
+  --accent-light: 238 232 247;
+  --accent-dark: 42 18 80;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    /* #3B1A6B is unreadable on dark grey; this tint keeps white text at AA */
+    --accent: 137 89 207;
+    --accent-dark: 120 65 200;
+  }
 }
 
 body {
