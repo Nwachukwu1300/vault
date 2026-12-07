@@ -188,6 +188,35 @@ cargo test --lib <name> -- --ignored --nocapture
 The fixtures, their sources and licences are listed in [`tests/fixtures/README.md`](tests/fixtures/README.md). CI runs `npm run build`, `cargo test` and `cargo clippy` on macOS for every pull request. Ignored tests don't run in CI.
 </details>
 
+<details open>
+<summary><b>Roadmap</b></summary>
+
+Planned work, in order. Each item names the files it touches so it can be picked up on its own.
+
+**Next up**
+
+1. [ ] **OCR for images and scanned PDFs.** Scanned PDFs fail today, the scanned pages of partly scanned PDFs are skipped silently, and words inside photos and screenshots can't be searched. Run Apple's built-in Vision OCR (`VNRecognizeTextRequest`) through the `objc2-vision` crate or a small Swift helper, called the way `sips` is for HEIC, and store the found text as chunks next to the image vector. *Touches:* `extract.rs` (`pdf_pages`, the `needs_ocr` flag), `indexer.rs` (`embed_file`), `Cargo.toml`, a scanned PDF and a photo of text in `tests/fixtures`.
+2. [ ] **Plain text formats.** CSV, JSON, logs, TeX, Org, YAML and code are all plain text but aren't indexed. Add them to the `txt` and `md` branch, and strip tags from HTML with `quick_xml`. *Touches:* `extract.rs` (`document_text`), `files.rs` (`categorize_file`).
+3. [ ] **More photo and audio formats.** Convert GIF, TIFF, BMP and camera RAW (DNG, CR2, NEF) through `sips`, as HEIC already is. Turn on symphonia's `flac`, `ogg` and `aiff` features, and fall back to `/usr/bin/afconvert` when symphonia can't decode a file, which also fixes HE-AAC. *Touches:* `files.rs`, `embedding.rs` (`load_rgb`), `transcription.rs` (`decode_mono_16k`), `Cargo.toml`.
+4. [ ] **Clearer install steps for an unsigned app.** Vault stays unsigned (no paid Apple Developer account), so the Open Anyway steps must be impossible to get wrong. Add a screenshot of each step, keep the `xattr` command as the fast option, and explain in a short note why macOS warns and that the source is public. *Touches:* the Install section of `README.md`, new images in `docs/screenshots`.
+
+**Stand out**
+
+5. [ ] **Version stacks.** `report_v2.docx` and `report_final.docx` should be one result, newest first, with a control to see the other versions. Group by file name with words like v2, final and draft stripped, same or nearby folder, whole file embedding similarity and text overlap; identical content hashes get a separate "exact duplicate" label, and the user can split or merge groups by hand. *Touches:* `search.rs` (grouping after `fuse`), `database.rs` (a whole file vector and stored manual groups), `indexer.rs`, `lib.rs` (`SCHEMA_VERSION`, new commands), `SearchResults.tsx`, `PreviewPanel.tsx`, `types.ts`.
+6. [ ] **Search quality eval with published numbers.** Claims about search quality need numbers anyone can check. Build an eval set of about 200 varied files and 100 queries with their expected file, page and timestamp, report Recall@1, Recall@5, MRR (mean reciprocal rank) and median latency, and publish the results here. *Touches:* a new `tests/eval` folder with its sources and licences, an ignored test in `search.rs` next to `fixtures_end_to_end`, `README.md`.
+
+**Later**
+
+7. [ ] **More office formats.** Use macOS's `textutil` for DOC, RTF and ODT. Read PPTX and XLSX the way `docx_text` reads DOCX, with slide numbers in the `page` field and sheet names kept. Treat each EPUB chapter as a page, and read Pages, Keynote and Numbers files through their embedded QuickLook preview PDF. *Touches:* `extract.rs` (`document_text`), `files.rs`, `SearchResults.tsx` (a "slide 7" badge).
+8. [ ] **Videos with no speech.** Screen recordings and silent clips fail with "No speech found". Take a frame every few seconds with AVFoundation's `AVAssetImageGenerator`, embed it with the vision model and store it with its `start_ms`; a smaller first step is one thumbnail per video with `qlmanage`. *Touches:* `extract.rs`, `indexer.rs` (`embed_file`), `embedding.rs` (embed an image from memory), `Cargo.toml`.
+9. [ ] **Load models from a folder.** Without internet on first launch Vault can't start. Add a button that imports model files copied from a USB stick and checks them against the SHA256 values in `models::MANIFEST`. *Touches:* `models.rs`, `lib.rs` (a new command), `ModelDownload.tsx`.
+
+**Launch**
+
+10. [ ] **Demo and launch.** Record a 30 second demo, then post a Show HN and launch on Product Hunt, explaining the PDF helper process and the hybrid search. *Touches:* `README.md` (the demo at the top), `docs/`.
+
+</details>
+
 <details>
 <summary><b>Releasing</b></summary>
 
