@@ -1,8 +1,10 @@
 [package]
 name = "vault"
 version = "0.1.0"
-description = "AI-powered semantic file search"
-authors = ["Vault"]
+description = "Find files on your Mac by describing what is inside them, fully on-device"
+authors = ["Nwachukwu1300"]
+license = "MIT"
+repository = "https://github.com/Nwachukwu1300/vault"
 edition = "2021"
 
 [lib]
