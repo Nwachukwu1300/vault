@@ -31,13 +31,15 @@ All under `~/Library/Application Support/com.vault.app/`:
 
 ## How a file is indexed
 
-`files.rs` decides what is indexed: by extension (documents `pdf txt md docx`, images `jpg jpeg png webp heic`, audio `mp3 wav m4a aac`, video `mp4 mov`), skipping hidden files, Office `~$` lock files and folders like `node_modules`. Chosen folders are resolved to real paths (`files::roots`) because macOS reports file events by real path.
+`files.rs` decides what is indexed: by extension (documents `pdf docx`, `html htm` and the plain-text list `TEXT_EXTENSIONS`: `txt md csv tsv json jsonl log tex org yaml yml toml ini` plus common code files, images `jpg jpeg png webp heic`, audio `mp3 wav m4a aac`, video `mp4 mov`), skipping hidden files, Office `~$` lock files, generated files (`package-lock.json`, `yarn.lock`, `pnpm-lock.yaml`, `*.min.js`, `*.min.css`) and folders like `node_modules`. `files::extensions` gives the extensions of a sidebar category, which the `search` command uses for its filter. Chosen folders are resolved to real paths (`files::roots`) because macOS reports file events by real path.
 
 The indexer (`indexer.rs`) works through a priority queue: documents first, then images, then audio and video, so the fast, common files become searchable first. For each file:
 
 1. **Extract** (`extract.rs`):
    - PDF: one text segment per page. Parsed in a helper process (see below). Pages with no text layer (scans) are read with OCR (`ocr.rs`, Apple's Vision framework), also in a helper process, up to 300 pages per file. A PDF with no text even after OCR is recorded as failed with "No text found".
-   - DOCX: text from `word/document.xml`. TXT and MD: read as text.
+   - DOCX: text from `word/document.xml`.
+   - Plain text (`TEXT_EXTENSIONS`): read as text (`read_text`). Files over 10 MB fail with "Text file too large to index", a NUL byte in the first 8 KB fails with "Not a text file", and a UTF-16 byte-order mark is decoded as UTF-16; anything else is lossy UTF-8.
+   - HTML: `read_text`, then `html_text` with a lenient `quick_xml` reader. Text in `script`, `style`, `noscript`, `template` and `svg` is dropped, block tags start a new line and HTML entities are resolved. On a parse error the text read so far is kept.
    - Audio and video: transcribed by Whisper into segments with start and end times (`transcription.rs`). Bounded to 2 hours and decoded in 30-second blocks so memory stays small.
    - Images: the image itself is embedded (chunk 0), and any text Vision OCR finds in it becomes normal text chunks after it, so words in screenshots and photos are searchable by keyword and meaning. Image OCR also runs in the helper process (`--ocr <path>`, 30 second timeout), since ImageIO decoding a crafted file carries the same risk as parsing a PDF.
 2. **Chunk** (`chunker.rs`): about 450 tokens per chunk (measured with the model's tokenizer), 15% overlap, split at paragraphs, then sentences, then words. A chunk never spans two PDF pages, so a hit always reports the right page. Transcript chunks keep the time of their first segment.

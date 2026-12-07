@@ -3,7 +3,8 @@
 
 use crate::indexer::Priority;
 use crate::transcription::transcribe;
-use quick_xml::escape::resolve_predefined_entity;
+use crate::files::{HTML_EXTENSIONS, TEXT_EXTENSIONS};
+use quick_xml::escape::{resolve_html5_entity, resolve_predefined_entity};
 use quick_xml::events::Event;
 use quick_xml::Reader;
 use std::io::Read;
@@ -20,6 +21,14 @@ pub const PDF_HELPER_ARG: &str = "--extract-pdf";
 /// shortcut: scanned pages past this many are left unread, so one huge scan
 /// can't hold the queue for long; raise it or OCR in batches if users ask.
 const MAX_OCR_PAGES: usize = 300;
+const MAX_TEXT_BYTES: u64 = 10 * 1024 * 1024;
+/// HTML elements whose contents aren't visible text.
+const HTML_HIDDEN: [&str; 5] = ["script", "style", "noscript", "template", "svg"];
+/// HTML elements that start a new line of text, so the chunker sees paragraphs.
+const HTML_BLOCKS: [&str; 17] = [
+    "p", "div", "br", "li", "tr", "h1", "h2", "h3", "h4", "h5", "h6", "section", "article", "header", "footer",
+    "blockquote", "pre",
+];
 
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct Segment {
@@ -196,16 +205,78 @@ pub fn pdf_helper_main(path: &Path) -> i32 {
     }
 }
 
-/// Whole-document text for txt, md and docx.
+/// Whole-document text for plain text, html and docx.
 fn document_text(path: &Path) -> Result<String, String> {
     match extension(path).as_str() {
-        "txt" | "md" => {
-            let bytes = std::fs::read(path).map_err(|e| format!("Failed to read file: {e}"))?;
-            Ok(String::from_utf8_lossy(&bytes).into_owned())
-        }
+        e if TEXT_EXTENSIONS.contains(&e) => read_text(path),
+        e if HTML_EXTENSIONS.contains(&e) => html_text(&read_text(path)?),
         "docx" => docx_text(path),
         other => Err(format!("Unsupported document type: {other}")),
     }
+}
+
+/// A plain-text file as a string: UTF-16 if it has a byte-order mark, else lossy UTF-8.
+fn read_text(path: &Path) -> Result<String, String> {
+    let size = std::fs::metadata(path).map_err(|e| format!("Failed to read file: {e}"))?.len();
+    // shortcut: a 10 MB file is thousands of chunks (minutes of embedding), so bigger
+    // ones are skipped; index just the first part instead if users ask for them.
+    if size > MAX_TEXT_BYTES {
+        return Err(format!("Text file too large to index ({} MB)", size / 1_000_000));
+    }
+    let bytes = std::fs::read(path).map_err(|e| format!("Failed to read file: {e}"))?;
+    // Old Windows Notepad saves .txt as UTF-16; its NUL bytes would fail the check below.
+    let utf16 = |bytes: &[u8], from: fn([u8; 2]) -> u16| {
+        let units: Vec<u16> = bytes.chunks_exact(2).map(|c| from([c[0], c[1]])).collect();
+        String::from_utf16_lossy(&units)
+    };
+    match bytes.as_slice() {
+        [0xFF, 0xFE, rest @ ..] => Ok(utf16(rest, u16::from_le_bytes)),
+        [0xFE, 0xFF, rest @ ..] => Ok(utf16(rest, u16::from_be_bytes)),
+        // A binary file with a text-like name.
+        b if b[..b.len().min(8192)].contains(&0) => Err("Not a text file".into()),
+        b => Ok(String::from_utf8_lossy(b).into_owned()),
+    }
+}
+
+/// Visible text of an HTML page, a paragraph per line. Real HTML is rarely
+/// valid XML, so the reader is lenient and a parse error keeps the text so far.
+fn html_text(html: &str) -> Result<String, String> {
+    let mut reader = Reader::from_str(html);
+    let config = reader.config_mut();
+    config.check_end_names = false;
+    config.allow_unmatched_ends = true;
+    config.allow_dangling_amp = true;
+    let is_block = |name: &str| HTML_BLOCKS.contains(&name.to_ascii_lowercase().as_str());
+    let mut text = String::new();
+    loop {
+        let event = match reader.read_event() {
+            Ok(e) => e,
+            Err(e) if text.trim().is_empty() => return Err(format!("Bad HTML: {e}")),
+            Err(_) => break,
+        };
+        match event {
+            Event::Start(e) if HTML_HIDDEN.contains(&e.name().as_ref().to_ascii_lowercase().as_str()) => {
+                // A failure here means the hidden block runs to the end of the file.
+                if reader.read_to_end(e.name()).is_err() {
+                    break;
+                }
+            }
+            Event::Start(e) | Event::Empty(e) if is_block(e.name().as_ref()) => text.push('\n'),
+            Event::End(e) if is_block(e.name().as_ref()) => text.push('\n'),
+            Event::Text(t) => text.push_str(&t.xml10_content()),
+            Event::CData(t) => text.push_str(&t),
+            Event::GeneralRef(r) => {
+                if let Ok(Some(c)) = r.resolve_char_ref() {
+                    text.push(c);
+                } else if let Some(s) = resolve_html5_entity(&r) {
+                    text.push_str(s);
+                }
+            }
+            Event::Eof => break,
+            _ => {}
+        }
+    }
+    Ok(text.trim().to_string())
 }
 
 /// DOCX is a zip; the body text lives in `<w:t>` runs of `word/document.xml`.
@@ -324,6 +395,50 @@ mod tests {
         let e = extract(&p, Priority::Document).await.unwrap();
         assert_eq!(e.segments[0].text, "caf\u{FFFD} menu");
         assert_eq!(e.segments[0].page, None);
+    }
+
+    #[tokio::test]
+    async fn csv_and_code_read_as_one_segment() {
+        let dir = tempfile::tempdir().unwrap();
+        for (name, body) in [("orders.csv", "id,item\n1,ceramic mugs\n"), ("main.py", "def greet():\n    print('hi')\n")] {
+            let p = dir.path().join(name);
+            std::fs::write(&p, body).unwrap();
+            let e = extract(&p, Priority::Document).await.unwrap();
+            assert_eq!(e.segments, vec![Segment { text: body.into(), ..Default::default() }]);
+        }
+    }
+
+    #[test]
+    fn html_drops_hidden_text_and_splits_paragraphs() {
+        let html = r#"<!DOCTYPE html><html><head><title>Buns</title>
+            <style>p { color: red; }</style><script>var x = "zephyrmarmot";</script></head>
+            <body><h1>Buns</h1><p>Crush&nbsp;pods &amp; sift<p>Knead &copy; &#233;<br>Rise</body></html>"#;
+        let text = html_text(html).unwrap();
+        let lines: Vec<&str> = text.lines().map(str::trim).filter(|l| !l.is_empty()).collect();
+        assert_eq!(lines, ["Buns", "Buns", "Crush\u{a0}pods & sift", "Knead © é", "Rise"]);
+    }
+
+    #[test]
+    fn messy_html_keeps_its_text() {
+        let text = html_text("<p>Fish & chips<p>Unclosed <b>bold</i> text<p>if a < b then").unwrap();
+        assert!(text.contains("Fish & chips"), "{text}");
+        assert!(text.contains("Unclosed bold text"), "{text}");
+    }
+
+    #[test]
+    fn binary_utf16_and_huge_text_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("data.log");
+        std::fs::write(&p, b"MZ\x90\x00\x03binary").unwrap();
+        assert_eq!(read_text(&p).unwrap_err(), "Not a text file");
+
+        let mut utf16 = vec![0xFF, 0xFE];
+        utf16.extend("café notes".encode_utf16().flat_map(u16::to_le_bytes));
+        std::fs::write(&p, utf16).unwrap();
+        assert_eq!(read_text(&p).unwrap(), "café notes");
+
+        std::fs::write(&p, vec![b'a'; 11 * 1024 * 1024]).unwrap();
+        assert!(read_text(&p).unwrap_err().starts_with("Text file too large"));
     }
 
     #[test]

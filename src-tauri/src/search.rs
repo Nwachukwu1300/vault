@@ -384,6 +384,15 @@ mod tests {
         assert!(hit.snippet.contains("<mark>saffron</mark>"), "{}", hit.snippet);
         let hit = top3(&run("brass telescope").await, "scanned_letter.pdf");
         assert_eq!(hit.page, Some(2));
+
+        // Plain text formats: html body text (not its script) and a csv row.
+        let hit = top3(&run("Knead the dough").await, "cardamom_buns.html");
+        assert!(hit.snippet.contains("<mark>Knead</mark>"), "{}", hit.snippet);
+        // Semantic search always returns neighbours, so only a keyword hit would be wrong.
+        let r = run("zephyrmarmot").await;
+        assert!(!r.iter().any(|x| x.file_name == "cardamom_buns.html" && x.match_kind.contains("keyword")));
+        let hit = top3(&run("Fennel & Thyme ceramic mugs").await, "orders.csv");
+        assert!(hit.snippet.contains("<mark>ceramic</mark>"), "{}", hit.snippet);
     }
 
     /// Full pipeline with the real models: index a folder, then search it.

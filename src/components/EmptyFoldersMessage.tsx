@@ -31,7 +31,7 @@ function EmptyFoldersMessage({ onDismiss }: EmptyFoldersMessageProps) {
         </h2>
 
         <p className="text-sm text-zinc-500 dark:text-zinc-400 mb-6">
-          No supported files found in your selected folders. Vault indexes images (jpg, png, webp, heic), videos (mp4, mov), audio (mp3, wav, m4a, aac), and documents (pdf, txt, md, docx).
+          No supported files found in your selected folders. Vault indexes images (jpg, png, webp, heic), videos (mp4, mov), audio (mp3, wav, m4a, aac), and documents (pdf, docx, text, markdown, html, csv, json, code and other text files).
         </p>
 
         <button

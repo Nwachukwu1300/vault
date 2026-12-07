@@ -334,10 +334,14 @@ async fn scan_folders(folders: Vec<String>) -> Result<ScanResult, String> {
 #[tauri::command]
 async fn search(
     query: String,
-    file_types: Option<Vec<String>>,
+    category: Option<String>,
     limit: Option<usize>,
     state: tauri::State<'_, AppState>,
 ) -> Result<Vec<search::SearchResult>, String> {
+    let file_types: Option<Vec<String>> = match category {
+        Some(c) => Some(files::extensions(&c).ok_or_else(|| format!("Unknown category: {c}"))?.into_iter().map(String::from).collect()),
+        None => None,
+    };
     let db = state.database.read().await.clone().ok_or("Database not initialized")?;
     let embedder = state.embedder().await?;
     search::search(&db, embedder, &query, file_types.as_deref(), limit.unwrap_or(30).min(200)).await

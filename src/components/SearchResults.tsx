@@ -2,9 +2,9 @@ import { useEffect, useRef } from "react";
 import { SearchResult } from "../types";
 import { AudioIcon, DocumentsIcon, ImagesIcon, VideosIcon } from "./Sidebar";
 
-/** Extensions per sidebar category; mirrors `categorize_file` in src-tauri/src/indexer.rs. */
-export const CATEGORY_TYPES = {
-  documents: ["pdf", "txt", "md", "docx"],
+/** Extensions for the result icons; mirrors the lists in src-tauri/src/files.rs.
+ *  Anything else is a document, so new document types need no change here. */
+const CATEGORY_TYPES = {
   images: ["jpg", "jpeg", "png", "webp", "heic"],
   audio: ["mp3", "wav", "m4a", "aac"],
   videos: ["mp4", "mov"],

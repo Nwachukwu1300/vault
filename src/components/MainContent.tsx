@@ -3,7 +3,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { FileCategory } from "../App";
 import { SearchResult } from "../types";
 import SearchBar from "./SearchBar";
-import SearchResults, { CATEGORY_TYPES } from "./SearchResults";
+import SearchResults from "./SearchResults";
 import PreviewPanel from "./PreviewPanel";
 import StatusIndicator from "./StatusIndicator";
 import SettingsMenu from "./SettingsMenu";
@@ -57,8 +57,8 @@ function MainContent({
     const timer = setTimeout(async () => {
       setSearching(true);
       try {
-        const fileTypes = activeCategory === "all" ? null : CATEGORY_TYPES[activeCategory];
-        const found = await invoke<SearchResult[]>("search", { query: q, fileTypes, limit: 30 });
+        const category = activeCategory === "all" ? null : activeCategory;
+        const found = await invoke<SearchResult[]>("search", { query: q, category, limit: 30 });
         // invoke can't be cancelled; a newer request supersedes this one.
         if (id !== latestRequest.current) return;
         setResults(found);

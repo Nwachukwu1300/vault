@@ -109,6 +109,14 @@ Short records of choices made during the local first rework. Newest at the botto
 - **Images:** ImageIO reads JPEG, PNG, WebP and HEIC directly. The picture vector stays chunk 0 and OCR text is chunked and embedded after it, so search needs no changes. Lines below 0.5 confidence are dropped, and a result with fewer than 4 letters or digits is treated as noise (a sign in the background of a photo).
 - **Upgrade:** `SCHEMA_VERSION` 4. An index at version 3 isn't wiped. `force_reindex` marks only images and PDFs as out of date (mtime 0, empty hash), so the launch catch-up re-reads them while documents, audio and video (the slow part) are kept. Old chunks stay searchable until each file is redone.
 
+## Plain text formats (roadmap item 2)
+
+- **10 MB cap.** Plain-text folders are where logs, data dumps and lock files live. A 10 MB file is about 5,000 chunks, minutes of CPU embedding, so bigger ones fail with "Text file too large to index" instead of stalling the queue. Lock files and minified `.js` and `.css` are skipped outright as machine output. If users ask, index the first part of a big file instead.
+- **Binary and UTF-16 checks.** A NUL byte in the first 8 KB means the file isn't text (a binary file with a `.log` name, or a `.ts` video). A UTF-16 byte-order mark is checked first, because old Windows Notepad files are full of NUL bytes and would otherwise be rejected or read as garbage.
+- **Lenient `quick_xml` for HTML, not `textutil`.** `quick_xml` is already used for DOCX. `textutil` loads HTML through WebKit, which is slow and heavier than a parser for files from anywhere. Real HTML is rarely valid XML, so end-tag checks are off, a bare `&` is allowed and a parse error keeps the text read so far.
+- **Filter by category on the backend.** The frontend sends `category` ("documents", "images", ...) and `files::extensions` turns it into extensions, so the extension lists live only in `files.rs` and new formats show up under the Documents filter with no frontend change.
+- **No schema bump.** The launch catch-up queues every file that isn't stored yet, so newly supported files are indexed on the next launch.
+
 ## Distribution (unsigned for now)
 
 - **GitHub Releases, not the App Store.** The App Store sandbox conflicts with watching any chosen folder, re-running the app as the PDF helper, and calling `pmset` and `sips`.

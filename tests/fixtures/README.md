@@ -13,6 +13,8 @@ None of the text files mention "team" or "dinner", so the photo can only be foun
 | `voice_memo.m4a` | 5 s spoken reminder, LC-AAC. Says "Water the orchids on the windowsill". | Generated with macOS `say` (synthetic voice). |
 | `screenshot_0914.png` | A screenshot of meeting notes: "The saffron delivery van arrives every Tuesday." Pixels only, read by OCR. | Rendered here with `cupsfilter` and `qlmanage`. |
 | `scanned_letter.pdf` | Two-page letter. Page 1 has a text layer; page 2 is a scanned image only, saying "Please return the brass telescope to the museum archive". | Generated here with `cupsfilter`, `qlmanage`, `sips` and macOS's built-in PDF join tool. |
+| `cardamom_buns.html` | A recipe page with unclosed `<p>` and `<li>` tags and HTML entities. "zephyrmarmot" appears only in its `<script>`, so a keyword hit on it means script text was indexed. | Written by hand. |
+| `orders.csv` | A five-row orders table. Used for the query "Fennel & Thyme ceramic mugs". | Written by hand. |
 | `pottery_clip.mp4` | 5 s H.264 + LC-AAC video, plain blue picture with narration "Today we glaze the blue vases". | Generated with macOS `say` and `ffmpeg`. |
 
 ## How they were made
