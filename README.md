@@ -51,22 +51,52 @@ Finder search only knows file names. You don't remember file names. You remember
 
 > **Requires** a Mac with Apple Silicon (M1 or newer) and macOS 13.4 Ventura or later.
 
+### 1. Download and install
+
 1. Download `Vault_<version>_aarch64.dmg` from the [latest release](https://github.com/Nwachukwu1300/vault/releases/latest).
-2. Open it and drag **Vault** into **Applications**.
-3. Open Vault. macOS says it *"could not verify"* the app. That's because Vault isn't signed with a paid Apple certificate yet, not because anything is wrong. Click **Done**.
-4. Open **System Settings → Privacy & Security**, scroll down, click **Open Anyway** next to Vault, and confirm with your password. You only do this once.
+2. Open the `.dmg` and drag **Vault** into **Applications**.
+3. Eject the Vault disk image in Finder.
+
+### 2. Open it the first time
+
+macOS blocks Vault the first time you open it (see [why](#why-macos-warns-you)). You let it through once, and after that it opens like any other app.
+
+**macOS 15 Sequoia and later**
+
+1. Double-click **Vault** in Applications. macOS says it *could not verify* that Vault is free of malware. Click **Done** (not Move to Trash).
+2. Open **System Settings → Privacy & Security** and scroll down to **Security**. You'll see *"Vault" was blocked to protect your Mac*.
+3. Click **Open Anyway** and confirm with your password or Touch ID.
+4. In the dialog that appears, click **Open Anyway** again. Vault starts.
+
+If **Open Anyway** isn't there, double-click Vault once more and go straight back to Privacy & Security: the button only shows for about an hour after macOS blocks the app.
+
+**macOS 13 Ventura and 14 Sonoma**
+
+1. In Applications, Control-click (or right-click) **Vault** and choose **Open**.
+2. Click **Open** in the dialog. Vault starts.
+
+The Sequoia steps above work on these versions too.
 
 <details>
 <summary>Prefer the terminal?</summary>
 
-Replace steps 3 and 4 with:
+This removes the "downloaded from the internet" flag, so macOS opens Vault without asking. It does the same as the steps above:
 
 ```sh
 xattr -dr com.apple.quarantine /Applications/Vault.app
 ```
 </details>
 
-On first launch, pick the folders to search. Vault downloads its AI models (about 690 MB, once), shows how long indexing will take, and starts. Documents become searchable first, then photos, then audio and video.
+#### Why macOS warns you
+
+macOS only trusts apps that are signed and notarized with a paid Apple Developer certificate. Vault isn't, so Gatekeeper can't vouch for who made it. The warning is about the missing signature, not about anything macOS found in the app. Everything Vault runs is in this repo, the release `.dmg` is built by GitHub Actions from a tagged commit ([`release.yml`](.github/workflows/release.yml)), and you can build it yourself with the [Development](#development) steps.
+
+### 3. First run: setting up Vault
+
+1. **Choose folders to index.** Click **Add Folder** for each folder you want searchable (× removes one), then click **Get Started**.
+2. **Download search models.** Click **Download**. This is a one-time download of about 690 MB. **Cancel** stops it, and **Resume download** picks up where it left off. After this Vault works with Wi-Fi off.
+3. **Ready to index your files.** Vault counts your documents, images, audio and videos and shows the estimated time and the index size on disk. Click **Start Indexing**.
+4. **Indexing.** Documents become searchable first, then photos, then audio and video. You can search straight away; until indexing finishes, results say *Still indexing, results may be incomplete*. Big jobs show a progress bar with a **Pause** button. Keep Vault open while it works. If your folders hold nothing Vault can read, it says **No supported files found**.
 
 <div align="center">
 <picture>
@@ -74,6 +104,17 @@ On first launch, pick the folders to search. Vault downloads its AI models (abou
   <img src="docs/screenshots/estimate-light.png" alt="Vault's indexing estimate: file counts by type, estimated time and index size" width="640">
 </picture>
 </div>
+
+### 4. Using Vault
+
+- **Search** by describing what's inside a file: "team dinner", "invoice from the plumber", "where we talked about the kiln". Narrow it down with **All Files, Images, Videos, Audio** and **Documents** in the sidebar.
+- **Keys:** **↑ / ↓** move through results, **Enter** opens the file, **⌘ Enter** reveals it in Finder, **Esc** clears the search. The preview panel also has **Open** and **Reveal in Finder** buttons.
+- PDF results tell you the page that matched, and audio and video results the moment it was said.
+- **Staying current:** while Vault is open it picks up new, changed and deleted files on its own. Changes made while it was closed are caught up the next time you open it.
+- **Settings** (the gear at the top right):
+  - **Pause indexing on battery** (on by default) waits until you plug in.
+  - **Re-index files** clears the index and builds it again.
+  - **Reset Vault** clears your settings and index. Your files are never touched. To change which folders Vault searches, use **Reset Vault** and pick them again.
 
 ## How it works
 
@@ -199,7 +240,7 @@ Planned work, in order. Each item names the files it touches so it can be picked
 1. [x] **OCR for images and scanned PDFs.** Scanned PDFs fail today, the scanned pages of partly scanned PDFs are skipped silently, and words inside photos and screenshots can't be searched. Run Apple's built-in Vision OCR (`VNRecognizeTextRequest`) through the `objc2-vision` crate or a small Swift helper, called the way `sips` is for HEIC, and store the found text as chunks next to the image vector. *Touches:* `extract.rs` (`pdf_pages`, the `needs_ocr` flag), `indexer.rs` (`embed_file`), `Cargo.toml`, a scanned PDF and a photo of text in `tests/fixtures`.
 2. [x] **Plain text formats.** CSV, JSON, logs, TeX, Org, YAML and code are all plain text but aren't indexed. Add them to the `txt` and `md` branch, and strip tags from HTML with `quick_xml`. *Touches:* `extract.rs` (`document_text`), `files.rs` (`categorize_file`).
 3. [x] **More photo and audio formats.** Convert GIF, TIFF, BMP and camera RAW (DNG, CR2, NEF) through `sips`, as HEIC already is. Turn on symphonia's `flac`, `ogg` and `aiff` features, and fall back to `/usr/bin/afconvert` when symphonia can't decode a file, such as ALAC. HE-AAC turned out to decode in symphonia as its AAC core layer. *Touches:* `files.rs`, `embedding.rs` (`load_rgb`), `transcription.rs` (`decode_mono_16k`), `Cargo.toml`.
-4. [ ] **Clearer install steps for an unsigned app.** Vault stays unsigned (no paid Apple Developer account), so the Open Anyway steps must be impossible to get wrong. Add a screenshot of each step, keep the `xattr` command as the fast option, and explain in a short note why macOS warns and that the source is public. *Touches:* the Install section of `README.md`, new images in `docs/screenshots`.
+4. [x] **Clearer install steps for an unsigned app.** Vault stays unsigned (no paid Apple Developer account), so the README walks through opening it on macOS 15 and on 13/14, keeps the `xattr` Terminal command as the fast option, explains why macOS shows the warning, and adds a first-run guide and a short "Using Vault" section. *Touches:* `README.md`.
 
 **Stand out**
 
