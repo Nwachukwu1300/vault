@@ -5,6 +5,7 @@ mod extract;
 mod files;
 mod indexer;
 mod models;
+mod ocr;
 mod power;
 mod search;
 #[cfg(test)]
@@ -15,6 +16,7 @@ mod watcher;
 use database::{get_database_path, VectorDatabase};
 use embedding::Embedder;
 pub use extract::{pdf_helper_main, PDF_HELPER_ARG};
+pub use ocr::{ocr_helper_main, OCR_HELPER_ARG};
 use indexer::{Indexer, IndexingProgress, Priority};
 use serde::{Deserialize, Serialize};
 use std::fs;
@@ -25,7 +27,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use tokio::sync::{OnceCell, RwLock};
 
 /// Bump whenever the on-disk index layout changes; older indexes are wiped and rebuilt.
-const SCHEMA_VERSION: u32 = 3;
+const SCHEMA_VERSION: u32 = 4;
 
 #[derive(Debug, Serialize, Deserialize, Clone)]
 pub struct AppConfig {
@@ -396,20 +398,30 @@ fn cancel_model_download(state: tauri::State<'_, AppState>) {
 async fn init_database(state: tauri::State<'_, AppState>) -> Result<(), String> {
     let db_path = get_database_path();
 
-    // An index built with an older schema can't be read; wipe it so the
+    // An index built before schema 3 can't be read; wipe it so the
     // frontend sees 0 indexed files and offers a rebuild via the estimate screen.
-    if let Some(mut config) = load_config().await? {
+    let mut upgrade_from = None;
+    if let Some(config) = load_config().await? {
         if config.schema_version < SCHEMA_VERSION {
-            if db_path.exists() {
+            if config.schema_version < 3 && db_path.exists() {
                 fs::remove_dir_all(&db_path)
                     .map_err(|e| format!("Failed to clear old index: {}", e))?;
             }
-            config.schema_version = SCHEMA_VERSION;
-            write_config(&config)?;
+            upgrade_from = Some(config);
         }
     }
 
     let db = VectorDatabase::open(db_path).await?;
+    if let Some(mut config) = upgrade_from {
+        // Schema 4 added OCR: only images and PDFs have new text to find.
+        if config.schema_version == 3 {
+            let mut types = files::IMAGE_EXTENSIONS.to_vec();
+            types.push("pdf");
+            db.force_reindex(&types).await?;
+        }
+        config.schema_version = SCHEMA_VERSION;
+        write_config(&config)?;
+    }
     *state.database.write().await = Some(Arc::new(db));
     Ok(())
 }

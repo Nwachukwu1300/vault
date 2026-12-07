@@ -253,6 +253,22 @@ impl VectorDatabase {
         Ok(())
     }
 
+    /// Mark every file with one of these extensions as out of date, so the
+    /// next catch-up re-indexes it. Its old chunks stay searchable until then.
+    pub async fn force_reindex(&self, extensions: &[&str]) -> Result<(), String> {
+        let list = extensions.iter().map(|e| sql_str(e)).collect::<Vec<_>>().join(", ");
+        self.files
+            .update()
+            .only_if(format!("file_type IN ({list})"))
+            // An empty hash also skips the "same bytes, just touch it" shortcut.
+            .column("content_hash", "''")
+            .column("last_modified", "arrow_cast(0, 'Timestamp(Millisecond, None)')")
+            .execute()
+            .await
+            .map_err(err("Failed to mark files for re-indexing"))?;
+        Ok(())
+    }
+
     /// Every stored file at or under `path` (a file or a folder), as
     /// path -> last_modified. With no path, every stored file.
     pub async fn files_under(&self, path: Option<&str>) -> Result<HashMap<String, i64>, String> {
@@ -624,6 +640,24 @@ mod tests {
         assert_eq!(db.count().await.unwrap(), 0);
         assert!(!db.exists("/scan.pdf").await.unwrap());
         assert_eq!(db.get_file("/scan.pdf").await.unwrap().unwrap().status, STATUS_FAILED);
+    }
+
+    #[tokio::test]
+    async fn force_reindex_marks_only_listed_types() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = VectorDatabase::open(dir.path().join("db")).await.unwrap();
+        for (path, ext) in [("/a/scan.pdf", "pdf"), ("/a/photo.jpg", "jpg"), ("/a/notes.md", "md")] {
+            let mut row = file_row(path, 100, "h");
+            row.file_type = ext.into();
+            db.replace_file(&row, &[chunk_row(0, "kept")]).await.unwrap();
+        }
+        db.force_reindex(&["pdf", "jpg"]).await.unwrap();
+        let mtimes = db.files_under(None).await.unwrap();
+        assert_eq!((mtimes["/a/scan.pdf"], mtimes["/a/photo.jpg"], mtimes["/a/notes.md"]), (0, 0, 100));
+        assert_eq!(db.get_file("/a/scan.pdf").await.unwrap().unwrap().content_hash, "");
+        assert_eq!(db.get_file("/a/notes.md").await.unwrap().unwrap().content_hash, "h");
+        // Old chunks stay searchable until each file is redone.
+        assert_eq!(db.count_chunks().await.unwrap(), 3);
     }
 
     #[tokio::test]

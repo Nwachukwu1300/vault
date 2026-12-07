@@ -102,6 +102,13 @@ Short records of choices made during the local first rework. Newest at the botto
 - **Fair queries:** none of the text fixtures contain "team" or "dinner", so the photo can only match "team dinner" by meaning. The README is left out of the indexed copy because it names the files and phrases.
 - **Assertions:** each query must put its file in the top 3 (the exact filename query must be first), with `page == Some(12)` for the PDF phrase and a `start_ms` for the transcript phrases.
 
+## OCR with Apple Vision (roadmap item 1)
+
+- **Vision, not Tesseract or a model download.** `VNRecognizeTextRequest` is built into macOS, runs on device, handles many languages and needs no extra download, so the app stays offline and the 690 MB model download doesn't grow. It's called from Rust through `objc2-vision`, the same `objc2` family Tauri already uses, so there's no Swift helper to build.
+- **OCR runs in a helper process too.** Rendering a hostile PDF (CoreGraphics) or decoding a hostile image (ImageIO) is as risky as parsing a PDF, so `--ocr <path>` (an image, 30 s timeout) and `--ocr <path> <pages>` (PDF pages, 30 s plus 5 s per page) run in a child process that is killed on timeout. Only pages with no text layer are OCR'd, up to 300 per file. If OCR fails, the pages that have text still index.
+- **Images:** ImageIO reads JPEG, PNG, WebP and HEIC directly. The picture vector stays chunk 0 and OCR text is chunked and embedded after it, so search needs no changes. Lines below 0.5 confidence are dropped, and a result with fewer than 4 letters or digits is treated as noise (a sign in the background of a photo).
+- **Upgrade:** `SCHEMA_VERSION` 4. An index at version 3 isn't wiped. `force_reindex` marks only images and PDFs as out of date (mtime 0, empty hash), so the launch catch-up re-reads them while documents, audio and video (the slow part) are kept. Old chunks stay searchable until each file is redone.
+
 ## Distribution (unsigned for now)
 
 - **GitHub Releases, not the App Store.** The App Store sandbox conflicts with watching any chosen folder, re-running the app as the PDF helper, and calling `pmset` and `sips`.

@@ -378,6 +378,12 @@ mod tests {
         assert!(hit.start_ms.is_some());
         let hit = top3(&run("glaze the blue vases").await, "pottery_clip.mp4");
         assert!(hit.start_ms.is_some());
+
+        // OCR: words that exist only as pixels.
+        let hit = top3(&run("saffron delivery van").await, "screenshot_0914.png");
+        assert!(hit.snippet.contains("<mark>saffron</mark>"), "{}", hit.snippet);
+        let hit = top3(&run("brass telescope").await, "scanned_letter.pdf");
+        assert_eq!(hit.page, Some(2));
     }
 
     /// Full pipeline with the real models: index a folder, then search it.

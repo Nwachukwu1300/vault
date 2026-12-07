@@ -36,10 +36,10 @@ All under `~/Library/Application Support/com.vault.app/`:
 The indexer (`indexer.rs`) works through a priority queue: documents first, then images, then audio and video, so the fast, common files become searchable first. For each file:
 
 1. **Extract** (`extract.rs`):
-   - PDF: one text segment per page. Parsed in a helper process (see below). Pages with no text layer are skipped; a PDF with no text at all is recorded as failed with "No text found (needs OCR)" (OCR isn't built yet).
+   - PDF: one text segment per page. Parsed in a helper process (see below). Pages with no text layer (scans) are read with OCR (`ocr.rs`, Apple's Vision framework), also in a helper process, up to 300 pages per file. A PDF with no text even after OCR is recorded as failed with "No text found".
    - DOCX: text from `word/document.xml`. TXT and MD: read as text.
    - Audio and video: transcribed by Whisper into segments with start and end times (`transcription.rs`). Bounded to 2 hours and decoded in 30-second blocks so memory stays small.
-   - Images: no text; the image itself is embedded.
+   - Images: the image itself is embedded (chunk 0), and any text Vision OCR finds in it becomes normal text chunks after it, so words in screenshots and photos are searchable by keyword and meaning. Image OCR also runs in the helper process (`--ocr <path>`, 30 second timeout), since ImageIO decoding a crafted file carries the same risk as parsing a PDF.
 2. **Chunk** (`chunker.rs`): about 450 tokens per chunk (measured with the model's tokenizer), 15% overlap, split at paragraphs, then sentences, then words. A chunk never spans two PDF pages, so a hit always reports the right page. Transcript chunks keep the time of their first segment.
 3. **Embed** (`embedding.rs`): documents as `title: {file name} | text: {chunk}`, queries as `task: search result | query: {q}`, images through the vision encoder with a 140-token budget. HEIC is converted with macOS `sips` first.
 4. **Store** (`database.rs`): the file's old chunks are deleted, the new chunks written in one batch, then the `files` row is upserted.
@@ -70,7 +70,7 @@ PDFs come from anywhere and a crafted one can make a parser loop, overflow its s
 | Column | Meaning |
 |---|---|
 | `chunk_id`, `file_id`, `file_path`, `chunk_index` | which file and which piece |
-| `text` | the chunk text (empty for an image) |
+| `text` | the chunk text (empty for an image's picture chunk) |
 | `page` | PDF page, 1-based |
 | `start_ms`, `end_ms` | position in audio or video |
 | `vector` | 768 floats |

@@ -38,6 +38,7 @@ Finder search only knows file names. You don't remember file names. You remember
 |---|---|
 | 🔍 **Search by meaning** | Describe it in your own words. Vault matches the idea, not just the letters, so "team dinner" finds a photo of people eating together even with no words in common. |
 | 🖼️ **Sees your photos** | Images are matched by what they show. No tags, no captions, no albums. |
+| 🔤 **Reads scans and screenshots** | Text inside photos, screenshots and scanned PDFs is read on device with Apple's built-in OCR, so it's searchable like any document. |
 | 🎙️ **Hears your recordings** | Audio and video are transcribed on your Mac, and results jump to the exact moment something was said. |
 | 📄 **Knows the page** | PDF results tell you which page matched, not just which file. |
 | 🔒 **Nothing leaves your Mac** | No account, no API key, no cloud, no telemetry. After a one-time model download it works with Wi-Fi off. |
@@ -164,7 +165,7 @@ From `src-tauri/`:
 
 ```sh
 cargo test --lib              # unit tests, no models needed
-cargo test --test pdf_helper  # runs the real app binary as the PDF helper
+cargo test --test pdf_helper  # runs the real app binary as the PDF and OCR helpers
 cargo test                    # both
 cargo clippy
 ```
@@ -177,7 +178,7 @@ cargo test --lib <name> -- --ignored --nocapture
 
 | Test | What it checks |
 |---|---|
-| `fixtures_end_to_end` | Indexes the real files in `tests/fixtures` and checks that an exact file name, a keyword, a meaning-only query ("team dinner" finds `IMG_4821.jpg`), a phrase from page 12 of a PDF (reported as page 12) and phrases spoken in an audio clip and a video (with timestamps) each find the right file in the top 3. |
+| `fixtures_end_to_end` | Indexes the real files in `tests/fixtures` and checks that an exact file name, a keyword, a meaning-only query ("team dinner" finds `IMG_4821.jpg`), a phrase from page 12 of a PDF (reported as page 12) phrases spoken in an audio clip and a video (with timestamps), text in a screenshot and a phrase on the scanned page 2 of a PDF (both read by OCR) each find the right file in the top 3. |
 | `end_to_end_search` | A small generated set of files through the whole pipeline. Set `VAULT_TEST_IMAGE` to a cat photo to add an image check. |
 | `watcher_battery_and_restart_end_to_end` | Folder watcher: new, renamed and deleted files, ignored folders, battery pause and resume, changes made while closed. |
 | `transcribes_wav_and_m4a` | Whisper on speech made with macOS `say`. |
@@ -195,7 +196,7 @@ Planned work, in order. Each item names the files it touches so it can be picked
 
 **Next up**
 
-1. [ ] **OCR for images and scanned PDFs.** Scanned PDFs fail today, the scanned pages of partly scanned PDFs are skipped silently, and words inside photos and screenshots can't be searched. Run Apple's built-in Vision OCR (`VNRecognizeTextRequest`) through the `objc2-vision` crate or a small Swift helper, called the way `sips` is for HEIC, and store the found text as chunks next to the image vector. *Touches:* `extract.rs` (`pdf_pages`, the `needs_ocr` flag), `indexer.rs` (`embed_file`), `Cargo.toml`, a scanned PDF and a photo of text in `tests/fixtures`.
+1. [x] **OCR for images and scanned PDFs.** Scanned PDFs fail today, the scanned pages of partly scanned PDFs are skipped silently, and words inside photos and screenshots can't be searched. Run Apple's built-in Vision OCR (`VNRecognizeTextRequest`) through the `objc2-vision` crate or a small Swift helper, called the way `sips` is for HEIC, and store the found text as chunks next to the image vector. *Touches:* `extract.rs` (`pdf_pages`, the `needs_ocr` flag), `indexer.rs` (`embed_file`), `Cargo.toml`, a scanned PDF and a photo of text in `tests/fixtures`.
 2. [ ] **Plain text formats.** CSV, JSON, logs, TeX, Org, YAML and code are all plain text but aren't indexed. Add them to the `txt` and `md` branch, and strip tags from HTML with `quick_xml`. *Touches:* `extract.rs` (`document_text`), `files.rs` (`categorize_file`).
 3. [ ] **More photo and audio formats.** Convert GIF, TIFF, BMP and camera RAW (DNG, CR2, NEF) through `sips`, as HEIC already is. Turn on symphonia's `flac`, `ogg` and `aiff` features, and fall back to `/usr/bin/afconvert` when symphonia can't decode a file, which also fixes HE-AAC. *Touches:* `files.rs`, `embedding.rs` (`load_rgb`), `transcription.rs` (`decode_mono_16k`), `Cargo.toml`.
 4. [ ] **Clearer install steps for an unsigned app.** Vault stays unsigned (no paid Apple Developer account), so the Open Anyway steps must be impossible to get wrong. Add a screenshot of each step, keep the `xattr` command as the fast option, and explain in a short note why macOS warns and that the source is public. *Touches:* the Install section of `README.md`, new images in `docs/screenshots`.

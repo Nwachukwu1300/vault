@@ -19,7 +19,6 @@ The original Stages 1 to 4 built the app shell, onboarding, the folder scanner a
 
 ## Known gaps
 
-- **OCR:** scanned PDF pages and text in images are not read yet. Pages without a text layer are skipped, and a PDF with no text at all is recorded as failed with "No text found (needs OCR)".
 - **Ask feature:** answering questions over the index (with an optional API key) is out of scope for this rework.
 - **Windows:** macOS only for now (`pmset`, `sips` and the app data paths are macOS specific).
 - **HE-AAC audio** isn't decoded by symphonia; such files are recorded as failed.

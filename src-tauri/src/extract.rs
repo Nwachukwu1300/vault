@@ -17,6 +17,9 @@ const MAX_PDF_BYTES: u64 = 200 * 1024 * 1024;
 const PDF_TIMEOUT: Duration = Duration::from_secs(60);
 /// Argument that makes the app binary act as the one-shot PDF helper.
 pub const PDF_HELPER_ARG: &str = "--extract-pdf";
+/// shortcut: scanned pages past this many are left unread, so one huge scan
+/// can't hold the queue for long; raise it or OCR in batches if users ask.
+const MAX_OCR_PAGES: usize = 300;
 
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct Segment {
@@ -29,13 +32,18 @@ pub struct Segment {
 #[derive(Debug, Default)]
 pub struct Extracted {
     pub segments: Vec<Segment>,
-    /// Some PDF page had no text layer (a scan); OCR comes in a later phase.
-    pub needs_ocr: bool,
 }
 
 pub async fn extract(path: &Path, kind: Priority) -> Result<Extracted, String> {
     match kind {
-        Priority::Image => Ok(Extracted::default()),
+        Priority::Image => {
+            // The image still indexes by how it looks.
+            let text = ocr_image(path).await.unwrap_or_else(|e| {
+                eprintln!("OCR skipped for {}: {e}", path.display());
+                String::new()
+            });
+            Ok(untagged(text))
+        }
         Priority::Audio | Priority::Video => {
             let segments = transcribe(path)
                 .await?
@@ -47,7 +55,7 @@ pub async fn extract(path: &Path, kind: Priority) -> Result<Extracted, String> {
                     end_ms: Some(s.end_ms),
                 })
                 .collect();
-            Ok(Extracted { segments, needs_ocr: false })
+            Ok(Extracted { segments })
         }
         Priority::Document if extension(path) == "pdf" => pdf_pages(path).await,
         Priority::Document => {
@@ -60,13 +68,13 @@ pub async fn extract(path: &Path, kind: Priority) -> Result<Extracted, String> {
 }
 
 fn extract_document(path: &Path) -> Result<Extracted, String> {
-    let text = document_text(path)?;
-    let segments = if text.trim().is_empty() {
-        Vec::new()
-    } else {
-        vec![Segment { text, ..Default::default() }]
-    };
-    Ok(Extracted { segments, needs_ocr: false })
+    Ok(untagged(document_text(path)?))
+}
+
+/// One segment with no position, or none if the text is blank.
+fn untagged(text: String) -> Extracted {
+    let segments = if text.trim().is_empty() { Vec::new() } else { vec![Segment { text, ..Default::default() }] };
+    Extracted { segments }
 }
 
 async fn pdf_pages(path: &Path) -> Result<Extracted, String> {
@@ -83,17 +91,56 @@ async fn pdf_pages(path: &Path) -> Result<Extracted, String> {
             .map_err(|_| "Unreadable PDF (parser crashed)".to_string())?
             .map_err(|e| format!("Unreadable PDF: {e}"))?
     } else {
-        pdf_pages_in_helper(path).await?
+        run_helper(&[PDF_HELPER_ARG.as_ref(), path.as_os_str()], PDF_TIMEOUT).await.map_err(|e| format!("Unreadable PDF: {e}"))?
     };
-    let mut out = Extracted::default();
-    for (i, text) in pages.into_iter().enumerate() {
-        if text.trim().is_empty() {
-            out.needs_ocr = true;
-        } else {
-            out.segments.push(Segment { text, page: Some(i as u32 + 1), ..Default::default() });
+    let mut pages = pages;
+    // Pages with no text layer are scans: read them with OCR.
+    let blank: Vec<u32> = (1..=pages.len() as u32).filter(|&n| pages[n as usize - 1].trim().is_empty()).take(MAX_OCR_PAGES).collect();
+    if !blank.is_empty() {
+        match ocr_pages(path, &blank).await {
+            Ok(texts) => blank.iter().zip(texts).for_each(|(&n, t)| pages[n as usize - 1] = t),
+            // Keep the pages that do have text; the file still indexes.
+            Err(e) => eprintln!("OCR failed for {}: {e}", path.display()),
         }
     }
-    Ok(out)
+    let segments = pages
+        .into_iter()
+        .enumerate()
+        .filter(|(_, text)| !text.trim().is_empty())
+        .map(|(i, text)| Segment { text, page: Some(i as u32 + 1), ..Default::default() })
+        .collect();
+    Ok(Extracted { segments })
+}
+
+/// OCR the given pages. Rendering a hostile PDF is as risky as parsing one,
+/// so this also runs in the helper process.
+/// Images come from anywhere too, and ImageIO decoding a crafted file is as
+/// risky as parsing a PDF, so it runs in the same one-shot helper.
+async fn ocr_image(path: &Path) -> Result<String, String> {
+    if cfg!(test) {
+        let p = path.to_path_buf();
+        return tokio::task::spawn_blocking(move || crate::ocr::image_text(&p))
+            .await
+            .map_err(|_| "OCR crashed".to_string())?;
+    }
+    let texts = run_helper(&[crate::ocr::OCR_HELPER_ARG.as_ref(), path.as_os_str()], Duration::from_secs(30)).await?;
+    texts.into_iter().next().ok_or_else(|| "OCR helper returned nothing".into())
+}
+
+async fn ocr_pages(path: &Path, pages: &[u32]) -> Result<Vec<String>, String> {
+    if cfg!(test) {
+        let (p, pages) = (path.to_path_buf(), pages.to_vec());
+        return tokio::task::spawn_blocking(move || crate::ocr::pdf_pages_text(&p, &pages))
+            .await
+            .map_err(|_| "OCR crashed".to_string())?;
+    }
+    let list = pages.iter().map(u32::to_string).collect::<Vec<_>>().join(",");
+    let timeout = Duration::from_secs(30 + 5 * pages.len() as u64);
+    let texts = run_helper(&[crate::ocr::OCR_HELPER_ARG.as_ref(), path.as_os_str(), list.as_ref()], timeout).await?;
+    if texts.len() != pages.len() {
+        return Err("OCR helper returned the wrong number of pages".into());
+    }
+    Ok(texts)
 }
 
 fn extension(path: &Path) -> String {
@@ -109,11 +156,10 @@ fn extension(path: &Path) -> String {
 /// child, never the app.
 /// shortcut: no memory cap (macOS ignores RLIMIT_AS); a memory bomb is only
 /// stopped by the timeout or the OS. Add a byte budget if that shows up.
-async fn pdf_pages_in_helper(path: &Path) -> Result<Vec<String>, String> {
+async fn run_helper(args: &[&std::ffi::OsStr], timeout: Duration) -> Result<Vec<String>, String> {
     let exe = std::env::current_exe().map_err(|e| format!("Can't find app binary: {e}"))?;
     let child = tokio::process::Command::new(exe)
-        .arg(PDF_HELPER_ARG)
-        .arg(path)
+        .args(args)
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped())
@@ -121,14 +167,13 @@ async fn pdf_pages_in_helper(path: &Path) -> Result<Vec<String>, String> {
         .kill_on_drop(true)
         .spawn()
         .map_err(|e| format!("Failed to start PDF reader: {e}"))?;
-    let out = tokio::time::timeout(PDF_TIMEOUT, child.wait_with_output())
+    let out = tokio::time::timeout(timeout, child.wait_with_output())
         .await
         .map_err(|_| "PDF took too long to read".to_string())?
         .map_err(|e| format!("PDF reader failed: {e}"))?;
     if !out.status.success() {
         let msg = String::from_utf8_lossy(&out.stderr);
-        let msg = msg.lines().last().unwrap_or("parser crashed");
-        return Err(format!("Unreadable PDF: {msg}"));
+        return Err(msg.lines().last().unwrap_or("parser crashed").to_string());
     }
     serde_json::from_slice(&out.stdout).map_err(|e| format!("Bad PDF reader output: {e}"))
 }
@@ -226,7 +271,6 @@ mod tests {
         let p = dir.path().join("report.pdf");
         write_test_pdf(&p, &["Quarterly revenue grew", "Hiring plan for Lagos office"]);
         let e = extract(&p, Priority::Document).await.unwrap();
-        assert!(!e.needs_ocr);
         assert_eq!(
             words(&e),
             vec![
@@ -237,13 +281,31 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn pdf_page_without_text_needs_ocr() {
+    async fn blank_pdf_page_is_skipped() {
         let dir = tempfile::tempdir().unwrap();
         let p = dir.path().join("scan.pdf");
         write_test_pdf(&p, &["first", "", "third"]);
         let e = extract(&p, Priority::Document).await.unwrap();
-        assert!(e.needs_ocr);
         assert_eq!(e.segments.iter().map(|s| s.page).collect::<Vec<_>>(), vec![Some(1), Some(3)]);
+    }
+
+    #[tokio::test]
+    async fn scanned_page_is_read_in_page_order() {
+        let p = Path::new(env!("CARGO_MANIFEST_DIR")).join("../tests/fixtures/scanned_letter.pdf");
+        let e = extract(&p, Priority::Document).await.unwrap();
+        let w = words(&e);
+        assert_eq!(w.iter().map(|(p, _)| *p).collect::<Vec<_>>(), vec![Some(1), Some(2)]);
+        assert!(w[0].1.contains("lovely evening"), "{w:?}");
+        assert!(w[1].1.to_lowercase().contains("brass telescope"), "{w:?}");
+    }
+
+    #[tokio::test]
+    async fn image_text_becomes_one_segment() {
+        let p = Path::new(env!("CARGO_MANIFEST_DIR")).join("../tests/fixtures/screenshot_0914.png");
+        let e = extract(&p, Priority::Image).await.unwrap();
+        assert_eq!(e.segments.len(), 1);
+        assert_eq!(e.segments[0].page, None);
+        assert!(e.segments[0].text.contains("walnut shelves"), "{:?}", e.segments);
     }
 
     #[tokio::test]

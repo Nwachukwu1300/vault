@@ -448,14 +448,14 @@ async fn process_file(
     }
 }
 
-/// Extract, chunk and embed. Images become a single chunk with no text.
+/// Extract, chunk and embed. Images get their picture vector as chunk 0,
+/// then a chunk for each piece of text OCR found in them.
 async fn embed_file(file: &QueuedFile, file_name: &str, embedder: &Arc<Embedder>) -> Result<Vec<ChunkRow>, String> {
     let extracted = extract(&file.path, file.priority).await?;
     let is_image = file.priority == Priority::Image;
     if extracted.segments.is_empty() && !is_image {
         return Err(match file.priority {
             Priority::Audio | Priority::Video => "No speech found".into(),
-            _ if extracted.needs_ocr => "No text found (needs OCR)".into(),
             _ => "No text found".into(),
         });
     }
@@ -465,24 +465,18 @@ async fn embed_file(file: &QueuedFile, file_name: &str, embedder: &Arc<Embedder>
     let title = file_name.to_string();
     // Inference is CPU-bound; keep it off the async runtime.
     tokio::task::spawn_blocking(move || {
+        let mut rows = Vec::new();
         if is_image {
             let vector = embedder.embed_image(&path)?;
-            return Ok(vec![ChunkRow {
-                chunk_index: 0,
-                text: String::new(),
-                page: None,
-                start_ms: None,
-                end_ms: None,
-                vector,
-            }]);
+            rows.push(ChunkRow { chunk_index: 0, text: String::new(), page: None, start_ms: None, end_ms: None, vector });
         }
+        let offset = rows.len() as u32;
         let chunks = chunk(&extracted.segments, &|t| embedder.count_tokens(t), TARGET_TOKENS);
-        let mut rows = Vec::with_capacity(chunks.len());
         for batch in chunks.chunks(EMBED_BATCH) {
             let docs: Vec<(Option<&str>, &str)> = batch.iter().map(|c| (Some(title.as_str()), c.text.as_str())).collect();
             let vectors = embedder.embed_documents(&docs)?;
             rows.extend(batch.iter().zip(vectors).map(|(c, vector)| ChunkRow {
-                chunk_index: c.index,
+                chunk_index: c.index + offset,
                 text: c.text.clone(),
                 page: c.page,
                 start_ms: c.start_ms,

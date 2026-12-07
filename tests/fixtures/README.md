@@ -11,6 +11,8 @@ None of the text files mention "team" or "dinner", so the photo can only be foun
 | `bike_repair.md` | Bike repair note. Used for the keyword query "derailleur". | Written by hand. |
 | `IMG_4821.jpg` | Five people eating a meal at a table. Used for the meaning query "team dinner". | "Family eating meal", National Cancer Institute (NCI Visuals Online, ID 2716), 1995. Public domain as a work of the US National Institutes of Health. https://commons.wikimedia.org/wiki/File:Family_eating_meal.jpg . Scaled to 1024 px wide with EXIF removed. |
 | `voice_memo.m4a` | 5 s spoken reminder, LC-AAC. Says "Water the orchids on the windowsill". | Generated with macOS `say` (synthetic voice). |
+| `screenshot_0914.png` | A screenshot of meeting notes: "The saffron delivery van arrives every Tuesday." Pixels only, read by OCR. | Rendered here with `cupsfilter` and `qlmanage`. |
+| `scanned_letter.pdf` | Two-page letter. Page 1 has a text layer; page 2 is a scanned image only, saying "Please return the brass telescope to the museum archive". | Generated here with `cupsfilter`, `qlmanage`, `sips` and macOS's built-in PDF join tool. |
 | `pottery_clip.mp4` | 5 s H.264 + LC-AAC video, plain blue picture with narration "Today we glaze the blue vases". | Generated with macOS `say` and `ffmpeg`. |
 
 ## How they were made
@@ -28,6 +30,20 @@ say -o voice_memo.m4a --data-format aac \
 say -o narration.aiff "Welcome back to the studio. Today we glaze the blue vases and load them into the kiln."
 ffmpeg -f lavfi -i color=c=steelblue:s=320x240:r=10 -i narration.aiff -shortest \
   -c:v libx264 -crf 35 -pix_fmt yuv420p -c:a aac -b:a 48k -ar 22050 pottery_clip.mp4
+
+# Screenshot: a text page rendered to PNG, cropped to the text.
+printf 'MEETING NOTES\n\nThe saffron delivery van arrives every Tuesday.\nRemember to label the walnut shelves.\n' > notes.txt
+cupsfilter -m application/pdf notes.txt > notes.pdf
+qlmanage -t -s 1400 -o . notes.pdf
+ffmpeg -i notes.pdf.png -vf crop=700:150:0:0 screenshot_0914.png
+
+# Scanned letter: page 1 is real text, page 2 is a JPEG wrapped in a PDF (no text layer).
+cupsfilter -m application/pdf p1.txt > p1.pdf
+cupsfilter -m application/pdf p2.txt > p2.pdf
+qlmanage -t -s 1400 -o . p2.pdf
+sips -s format jpeg -s formatOptions 60 p2.pdf.png --out p2.jpg
+sips -s format pdf p2.jpg --out p2_scan.pdf
+"/System/Library/Automator/Combine PDF Pages.action/Contents/MacOS/join" -o scanned_letter.pdf p1.pdf p2_scan.pdf
 
 curl -L -o family.jpg https://upload.wikimedia.org/wikipedia/commons/f/fa/Family_eating_meal.jpg
 ffmpeg -i family.jpg -vf scale=1024:-2 -map_metadata -1 -q:v 5 IMG_4821.jpg

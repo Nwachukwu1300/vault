@@ -43,6 +43,12 @@ whisper-rs = { version = "0.16", features = ["metal"] }
 symphonia = { version = "0.6", default-features = false, features = ["aac", "isomp4", "mp3", "wav", "pcm"] }
 rubato = "5"
 pdf-extract = "0.12"
+# Apple Vision OCR; same objc2 family Tauri already depends on.
+objc2 = "0.6"
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSArray", "NSDictionary", "NSError", "NSString", "NSURL"] }
+objc2-core-foundation = { version = "0.3", default-features = false, features = ["std", "CFURL", "CFCGTypes"] }
+objc2-core-graphics = { version = "0.3", default-features = false, features = ["std", "CGPDFDocument", "CGPDFPage", "CGContext", "CGBitmapContext", "CGImage", "CGColorSpace", "CGAffineTransform"] }
+objc2-vision = { version = "0.3", default-features = false, features = ["std", "VNRecognizeTextRequest", "VNRequestHandler", "VNRequest", "VNObservation", "VNTypes", "objc2-core-graphics"] }
 
 [features]
 default = ["custom-protocol"]

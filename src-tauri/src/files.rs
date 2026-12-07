@@ -21,6 +21,9 @@ pub fn should_skip_dir(path: &Path) -> bool {
 }
 
 /// A file's priority and extension, or None if Vault doesn't index it.
+/// Image extensions Vault indexes (by look, and by text through OCR).
+pub const IMAGE_EXTENSIONS: [&str; 5] = ["jpg", "jpeg", "png", "webp", "heic"];
+
 pub fn categorize_file(path: &Path) -> Option<(Priority, String)> {
     // Office writes "~$name.docx" lock files while a document is open; they aren't documents.
     if path.file_name()?.to_str()?.starts_with("~$") {
@@ -29,7 +32,7 @@ pub fn categorize_file(path: &Path) -> Option<(Priority, String)> {
     let extension = path.extension()?.to_str()?.to_lowercase();
     let priority = match extension.as_str() {
         "pdf" | "txt" | "md" | "docx" => Priority::Document,
-        "jpg" | "jpeg" | "png" | "webp" | "heic" => Priority::Image,
+        e if IMAGE_EXTENSIONS.contains(&e) => Priority::Image,
         "mp3" | "wav" | "m4a" | "aac" => Priority::Audio,
         "mp4" | "mov" => Priority::Video,
         _ => return None,
