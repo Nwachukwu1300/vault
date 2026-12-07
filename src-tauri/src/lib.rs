@@ -27,7 +27,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use tokio::sync::{OnceCell, RwLock};
 
 /// Bump whenever the on-disk index layout changes; older indexes are wiped and rebuilt.
-const SCHEMA_VERSION: u32 = 4;
+const SCHEMA_VERSION: u32 = 5;
 
 #[derive(Debug, Serialize, Deserialize, Clone)]
 pub struct AppConfig {
@@ -421,7 +421,11 @@ async fn init_database(state: tauri::State<'_, AppState>) -> Result<(), String> 
         if config.schema_version == 3 {
             let mut types = files::IMAGE_EXTENSIONS.to_vec();
             types.push("pdf");
-            db.force_reindex(&types).await?;
+            db.force_reindex(&types, false).await?;
+        }
+        // Schema 5 added the afconvert fallback: retry media that failed (ALAC and the like).
+        if config.schema_version >= 3 {
+            db.force_reindex(&["aac", "m4a", "mp4", "mov"], true).await?;
         }
         config.schema_version = SCHEMA_VERSION;
         write_config(&config)?;

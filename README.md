@@ -45,7 +45,7 @@ Finder search only knows file names. You don't remember file names. You remember
 | ⚡ **Fast and always current** | Results while you type (151 to 164 ms on a 10,000-file index). A folder watcher picks up new, changed and deleted files on its own. |
 | 🔋 **Laptop friendly** | Indexing pauses on battery and uses half your cores, so your Mac stays quiet and responsive. |
 
-**Understands:** PDF · DOCX · TXT · Markdown · JPEG · PNG · WebP · HEIC · MP3 · WAV · M4A · AAC · MP4 · MOV
+**Understands:** PDF · DOCX · HTML · plain text, Markdown, CSV, JSON and code · JPEG · PNG · WebP · HEIC · GIF · TIFF · BMP · camera RAW (DNG, CR2, NEF) · MP3 · WAV · M4A (including HE-AAC) · AAC · FLAC · Ogg Vorbis · AIFF · MP4 · MOV
 
 ## Install
 
@@ -181,7 +181,7 @@ cargo test --lib <name> -- --ignored --nocapture
 | `fixtures_end_to_end` | Indexes the real files in `tests/fixtures` and checks that an exact file name, a keyword, a meaning-only query ("team dinner" finds `IMG_4821.jpg`), a phrase from page 12 of a PDF (reported as page 12) phrases spoken in an audio clip and a video (with timestamps), text in a screenshot and a phrase on the scanned page 2 of a PDF (both read by OCR), a phrase from an HTML page and a CSV row each find the right file in the top 3. A word that appears only in the HTML page's `<script>` must not match it by keyword. |
 | `end_to_end_search` | A small generated set of files through the whole pipeline. Set `VAULT_TEST_IMAGE` to a cat photo to add an image check. |
 | `watcher_battery_and_restart_end_to_end` | Folder watcher: new, renamed and deleted files, ignored folders, battery pause and resume, changes made while closed. |
-| `transcribes_wav_and_m4a` | Whisper on speech made with macOS `say`. |
+| `transcribes_wav_and_m4a` | Whisper on speech made with macOS `say`, as WAV, AAC and HE-AAC (symphonia decodes HE-AAC's AAC core layer). |
 | `matches_model_card_reference` | Embedding scores match the model card's reference values. |
 | `real_manifest_downloads` | Downloads every model file and checks its SHA256 (about 690 MB). |
 | `search_latency_10k_files` | Search speed on a 10,000-file index. Run in release mode: `cargo test --release --lib search_latency_10k_files -- --ignored --nocapture` |
@@ -198,7 +198,7 @@ Planned work, in order. Each item names the files it touches so it can be picked
 
 1. [x] **OCR for images and scanned PDFs.** Scanned PDFs fail today, the scanned pages of partly scanned PDFs are skipped silently, and words inside photos and screenshots can't be searched. Run Apple's built-in Vision OCR (`VNRecognizeTextRequest`) through the `objc2-vision` crate or a small Swift helper, called the way `sips` is for HEIC, and store the found text as chunks next to the image vector. *Touches:* `extract.rs` (`pdf_pages`, the `needs_ocr` flag), `indexer.rs` (`embed_file`), `Cargo.toml`, a scanned PDF and a photo of text in `tests/fixtures`.
 2. [x] **Plain text formats.** CSV, JSON, logs, TeX, Org, YAML and code are all plain text but aren't indexed. Add them to the `txt` and `md` branch, and strip tags from HTML with `quick_xml`. *Touches:* `extract.rs` (`document_text`), `files.rs` (`categorize_file`).
-3. [ ] **More photo and audio formats.** Convert GIF, TIFF, BMP and camera RAW (DNG, CR2, NEF) through `sips`, as HEIC already is. Turn on symphonia's `flac`, `ogg` and `aiff` features, and fall back to `/usr/bin/afconvert` when symphonia can't decode a file, which also fixes HE-AAC. *Touches:* `files.rs`, `embedding.rs` (`load_rgb`), `transcription.rs` (`decode_mono_16k`), `Cargo.toml`.
+3. [x] **More photo and audio formats.** Convert GIF, TIFF, BMP and camera RAW (DNG, CR2, NEF) through `sips`, as HEIC already is. Turn on symphonia's `flac`, `ogg` and `aiff` features, and fall back to `/usr/bin/afconvert` when symphonia can't decode a file, such as ALAC. HE-AAC turned out to decode in symphonia as its AAC core layer. *Touches:* `files.rs`, `embedding.rs` (`load_rgb`), `transcription.rs` (`decode_mono_16k`), `Cargo.toml`.
 4. [ ] **Clearer install steps for an unsigned app.** Vault stays unsigned (no paid Apple Developer account), so the Open Anyway steps must be impossible to get wrong. Add a screenshot of each step, keep the `xattr` command as the fast option, and explain in a short note why macOS warns and that the source is public. *Touches:* the Install section of `README.md`, new images in `docs/screenshots`.
 
 **Stand out**

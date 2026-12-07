@@ -5,8 +5,8 @@ import { AudioIcon, DocumentsIcon, ImagesIcon, VideosIcon } from "./Sidebar";
 /** Extensions for the result icons; mirrors the lists in src-tauri/src/files.rs.
  *  Anything else is a document, so new document types need no change here. */
 const CATEGORY_TYPES = {
-  images: ["jpg", "jpeg", "png", "webp", "heic"],
-  audio: ["mp3", "wav", "m4a", "aac"],
+  images: ["jpg", "jpeg", "png", "webp", "heic", "gif", "tif", "tiff", "bmp", "dng", "cr2", "nef"],
+  audio: ["mp3", "wav", "m4a", "aac", "flac", "ogg", "oga", "aif", "aiff"],
   videos: ["mp4", "mov"],
 } as const;
 

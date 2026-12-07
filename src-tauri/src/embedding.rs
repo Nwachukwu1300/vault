@@ -201,17 +201,21 @@ fn normalize(v: &[f32]) -> Vec<f32> {
     v.iter().map(|x| x / norm).collect()
 }
 
+/// Formats the `image` crate can't read; macOS's sips converts them (RAW
+/// through the system RAW engine, GIF as its first frame).
+const SIPS_EXTENSIONS: [&str; 8] = ["heic", "gif", "tif", "tiff", "bmp", "dng", "cr2", "nef"];
+
 fn load_rgb(path: &Path) -> Result<image::RgbImage, String> {
-    let is_heic = path
+    let needs_sips = path
         .extension()
         .and_then(|e| e.to_str())
-        .is_some_and(|e| e.eq_ignore_ascii_case("heic"));
-    if !is_heic {
+        .is_some_and(|e| SIPS_EXTENSIONS.contains(&e.to_lowercase().as_str()));
+    if !needs_sips {
         return image::open(path)
             .map(|i| i.to_rgb8())
             .map_err(|e| format!("Failed to decode image: {e}"));
     }
-    let tmp: PathBuf = std::env::temp_dir().join(format!("vault_heic_{}.jpg", uuid::Uuid::new_v4()));
+    let tmp: PathBuf = std::env::temp_dir().join(format!("vault_img_{}.jpg", uuid::Uuid::new_v4()));
     let out = std::process::Command::new("/usr/bin/sips")
         .args(["-s", "format", "jpeg"])
         .arg(path)
@@ -222,7 +226,7 @@ fn load_rgb(path: &Path) -> Result<image::RgbImage, String> {
     let result = if out.status.success() {
         image::open(&tmp)
             .map(|i| i.to_rgb8())
-            .map_err(|e| format!("Failed to decode converted HEIC: {e}"))
+            .map_err(|e| format!("Failed to decode converted image: {e}"))
     } else {
         Err(format!("sips failed: {}", String::from_utf8_lossy(&out.stderr)))
     };
@@ -288,6 +292,25 @@ fn patchify(img: &image::RgbImage) -> Result<(Vec<f32>, Vec<i64>, usize), String
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sips_formats_decode() {
+        let jpg = Path::new(env!("CARGO_MANIFEST_DIR")).join("../tests/fixtures/IMG_4821.jpg");
+        let want = load_rgb(&jpg).unwrap().dimensions();
+        let dir = tempfile::tempdir().unwrap();
+        for ext in ["gif", "tiff", "bmp"] {
+            let p = dir.path().join(format!("photo.{ext}"));
+            let out = std::process::Command::new("/usr/bin/sips")
+                .args(["-s", "format", ext])
+                .arg(&jpg)
+                .arg("--out")
+                .arg(&p)
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "{ext}");
+            assert_eq!(load_rgb(&p).unwrap().dimensions(), want, "{ext}");
+        }
+    }
 
     #[test]
     fn prompts_match_model_card() {

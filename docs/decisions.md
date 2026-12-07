@@ -44,7 +44,7 @@ Short records of choices made during the local first rework. Newest at the botto
 ## Transcription: whisper-rs + symphonia, no sidecars (Phase 4)
 
 - **Whisper** is linked in through `whisper-rs 0.16` (whisper.cpp, Metal), with the `ggml-base.bin` model from the models dir. This replaces the rework doc's "bundle whisper-cli and ffmpeg as sidecars": there are no extra binaries to ship or sign, and no fetch script. Building needs `cmake`, which GitHub's macOS runners already have.
-- **Decoding** is done by `symphonia 0.6` (wav, mp3, AAC in m4a/mp4/mov), with a mono downmix and `rubato 5` FFT resampling to 16 kHz. This replaces ffmpeg. Known limit: HE-AAC isn't supported, so those files are recorded as failed and the queue moves on.
+- **Decoding** is done by `symphonia 0.6` (wav, mp3, AAC in m4a/mp4/mov, FLAC, Ogg Vorbis, AIFF), with a mono downmix and `rubato 5` FFT resampling to 16 kHz. This replaces ffmpeg. Anything symphonia can't read (such as ALAC) falls back to macOS `afconvert` (see roadmap item 3 below).
 - **Bounded memory:** audio is resampled to 16 kHz in 30-second blocks while decoding, transcription stops at 2 hours of audio, and sample rates outside 8 to 192 kHz (or changing mid-stream) are rejected. Before this, a long or malformed file could use gigabytes of RAM.
 - **Whisper is loaded per file, not cached.** A context kept alive until exit makes ggml's Metal teardown abort (`GGML_ASSERT` in `ggml-metal-device.m`), which would crash the app on quit. Loading takes well under a second, so it's small next to transcription.
 - **Verified:** speech made with macOS `say` was transcribed word for word from both WAV (44.1 kHz) and AAC/m4a, with segment timestamps.
@@ -106,7 +106,7 @@ Short records of choices made during the local first rework. Newest at the botto
 
 - **Vision, not Tesseract or a model download.** `VNRecognizeTextRequest` is built into macOS, runs on device, handles many languages and needs no extra download, so the app stays offline and the 690 MB model download doesn't grow. It's called from Rust through `objc2-vision`, the same `objc2` family Tauri already uses, so there's no Swift helper to build.
 - **OCR runs in a helper process too.** Rendering a hostile PDF (CoreGraphics) or decoding a hostile image (ImageIO) is as risky as parsing a PDF, so `--ocr <path>` (an image, 30 s timeout) and `--ocr <path> <pages>` (PDF pages, 30 s plus 5 s per page) run in a child process that is killed on timeout. Only pages with no text layer are OCR'd, up to 300 per file. If OCR fails, the pages that have text still index.
-- **Images:** ImageIO reads JPEG, PNG, WebP and HEIC directly. The picture vector stays chunk 0 and OCR text is chunked and embedded after it, so search needs no changes. Lines below 0.5 confidence are dropped, and a result with fewer than 4 letters or digits is treated as noise (a sign in the background of a photo).
+- **Images:** ImageIO reads JPEG, PNG, WebP, HEIC, GIF, TIFF, BMP and camera RAW directly. The picture vector stays chunk 0 and OCR text is chunked and embedded after it, so search needs no changes. Lines below 0.5 confidence are dropped, and a result with fewer than 4 letters or digits is treated as noise (a sign in the background of a photo).
 - **Upgrade:** `SCHEMA_VERSION` 4. An index at version 3 isn't wiped. `force_reindex` marks only images and PDFs as out of date (mtime 0, empty hash), so the launch catch-up re-reads them while documents, audio and video (the slow part) are kept. Old chunks stay searchable until each file is redone.
 
 ## Plain text formats (roadmap item 2)
@@ -116,6 +116,12 @@ Short records of choices made during the local first rework. Newest at the botto
 - **Lenient `quick_xml` for HTML, not `textutil`.** `quick_xml` is already used for DOCX. `textutil` loads HTML through WebKit, which is slow and heavier than a parser for files from anywhere. Real HTML is rarely valid XML, so end-tag checks are off, a bare `&` is allowed and a parse error keeps the text read so far.
 - **Filter by category on the backend.** The frontend sends `category` ("documents", "images", ...) and `files::extensions` turns it into extensions, so the extension lists live only in `files.rs` and new formats show up under the Documents filter with no frontend change.
 - **No schema bump.** The launch catch-up queues every file that isn't stored yet, so newly supported files are indexed on the next launch.
+
+## More photo and audio formats (roadmap item 3)
+
+- **Photos through sips.** The `image` crate reads JPEG, PNG and WebP. HEIC, GIF, TIFF, BMP and camera RAW (DNG, CR2, NEF) go through `/usr/bin/sips`, already used for HEIC, which converts them to a temporary JPEG with macOS's own decoders (RAW through the system RAW engine, GIF as its first frame). No new dependency, and a bad file crashes `sips`, not Vault. OCR needed no change, since ImageIO reads all of these.
+- **Audio: symphonia first, afconvert as the fallback.** symphonia's `flac`, `ogg`, `vorbis` and `aiff` features cover those formats in-process. When symphonia can't read a file at all (ALAC has no decoder there; HE-AAC decodes as its AAC core layer, which loses the high band but is enough for speech), `transcription::decode_audio` runs `/usr/bin/afconvert` to make a 16 kHz mono WAV and decodes that. afconvert has no length limit, so it is watched while it runs and killed if its WAV passes the 2 hour cap (about 230 MB) or it takes over 5 minutes: a huge or crafted file can't fill the disk or hold the queue. Known limit: a fallback file over 2 hours fails instead of indexing its first 2 hours. Ogg Opus isn't decoded by either.
+- **Upgrade:** `SCHEMA_VERSION` 5. Files with new extensions were never indexed, so the launch catch-up finds them on its own. Audio that failed before (such as ALAC) was stored as failed and would never be retried, so `force_reindex(.., failed_only: true)` marks only failed `aac m4a mp4 mov` rows as out of date. Working audio and video are not transcribed again.
 
 ## Distribution (unsigned for now)
 

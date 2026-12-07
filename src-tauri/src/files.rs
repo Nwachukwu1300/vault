@@ -21,8 +21,8 @@ pub fn should_skip_dir(path: &Path) -> bool {
 }
 
 /// Image extensions Vault indexes (by look, and by text through OCR).
-pub const IMAGE_EXTENSIONS: [&str; 5] = ["jpg", "jpeg", "png", "webp", "heic"];
-const AUDIO_EXTENSIONS: [&str; 4] = ["mp3", "wav", "m4a", "aac"];
+pub const IMAGE_EXTENSIONS: &[&str] = &["jpg", "jpeg", "png", "webp", "heic", "gif", "tif", "tiff", "bmp", "dng", "cr2", "nef"];
+const AUDIO_EXTENSIONS: &[&str] = &["mp3", "wav", "m4a", "aac", "flac", "ogg", "oga", "aif", "aiff"];
 const VIDEO_EXTENSIONS: [&str; 2] = ["mp4", "mov"];
 /// Plain-text documents, read as they are: notes, data and source code.
 pub const TEXT_EXTENSIONS: &[&str] = &[
@@ -112,6 +112,7 @@ mod tests {
         assert!(categorize_file(Path::new("/a/package-lock.json")).is_none());
         assert!(categorize_file(Path::new("/a/app.min.js")).is_none());
         assert!(categorize_file(Path::new("/a/app.js")).is_some());
+        assert_eq!(categorize_file(Path::new("/a/IMG_0001.CR2")).map(|(p, _)| p), Some(Priority::Image));
     }
 
     #[test]

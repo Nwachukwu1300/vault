@@ -21,4 +21,3 @@ The original Stages 1 to 4 built the app shell, onboarding, the folder scanner a
 
 - **Ask feature:** answering questions over the index (with an optional API key) is out of scope for this rework.
 - **Windows:** macOS only for now (`pmset`, `sips` and the app data paths are macOS specific).
-- **HE-AAC audio** isn't decoded by symphonia; such files are recorded as failed.

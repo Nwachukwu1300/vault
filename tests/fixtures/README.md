@@ -11,6 +11,7 @@ None of the text files mention "team" or "dinner", so the photo can only be foun
 | `bike_repair.md` | Bike repair note. Used for the keyword query "derailleur". | Written by hand. |
 | `IMG_4821.jpg` | Five people eating a meal at a table. Used for the meaning query "team dinner". | "Family eating meal", National Cancer Institute (NCI Visuals Online, ID 2716), 1995. Public domain as a work of the US National Institutes of Health. https://commons.wikimedia.org/wiki/File:Family_eating_meal.jpg . Scaled to 1024 px wide with EXIF removed. |
 | `voice_memo.m4a` | 5 s spoken reminder, LC-AAC. Says "Water the orchids on the windowsill". | Generated with macOS `say` (synthetic voice). |
+| `voice_memo.ogg` | The same reminder as Ogg Vorbis, for `decode_audio_reads_new_formats` (afconvert can't write Ogg, so it is committed). FLAC, AIFF and HE-AAC copies are made with `afconvert` when the test runs. | Converted here with `ffmpeg` (see below). |
 | `screenshot_0914.png` | A screenshot of meeting notes: "The saffron delivery van arrives every Tuesday." Pixels only, read by OCR. | Rendered here with `cupsfilter` and `qlmanage`. |
 | `scanned_letter.pdf` | Two-page letter. Page 1 has a text layer; page 2 is a scanned image only, saying "Please return the brass telescope to the museum archive". | Generated here with `cupsfilter`, `qlmanage`, `sips` and macOS's built-in PDF join tool. |
 | `cardamom_buns.html` | A recipe page with unclosed `<p>` and `<li>` tags and HTML entities. "zephyrmarmot" appears only in its `<script>`, so a keyword hit on it means script text was indexed. | Written by hand. |
@@ -49,4 +50,6 @@ sips -s format pdf p2.jpg --out p2_scan.pdf
 
 curl -L -o family.jpg https://upload.wikimedia.org/wikipedia/commons/f/fa/Family_eating_meal.jpg
 ffmpeg -i family.jpg -vf scale=1024:-2 -map_metadata -1 -q:v 5 IMG_4821.jpg
+# voice_memo.ogg: ffmpeg's built-in Vorbis encoder needs two channels
+ffmpeg -i voice_memo.m4a -c:a vorbis -strict -2 -ac 2 voice_memo.ogg
 ```

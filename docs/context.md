@@ -31,7 +31,7 @@ All under `~/Library/Application Support/com.vault.app/`:
 
 ## How a file is indexed
 
-`files.rs` decides what is indexed: by extension (documents `pdf docx`, `html htm` and the plain-text list `TEXT_EXTENSIONS`: `txt md csv tsv json jsonl log tex org yaml yml toml ini` plus common code files, images `jpg jpeg png webp heic`, audio `mp3 wav m4a aac`, video `mp4 mov`), skipping hidden files, Office `~$` lock files, generated files (`package-lock.json`, `yarn.lock`, `pnpm-lock.yaml`, `*.min.js`, `*.min.css`) and folders like `node_modules`. `files::extensions` gives the extensions of a sidebar category, which the `search` command uses for its filter. Chosen folders are resolved to real paths (`files::roots`) because macOS reports file events by real path.
+`files.rs` decides what is indexed: by extension (documents `pdf docx`, `html htm` and the plain-text list `TEXT_EXTENSIONS`: `txt md csv tsv json jsonl log tex org yaml yml toml ini` plus common code files, images `jpg jpeg png webp heic gif tif tiff bmp dng cr2 nef`, audio `mp3 wav m4a aac flac ogg oga aif aiff`, video `mp4 mov`), skipping hidden files, Office `~$` lock files, generated files (`package-lock.json`, `yarn.lock`, `pnpm-lock.yaml`, `*.min.js`, `*.min.css`) and folders like `node_modules`. `files::extensions` gives the extensions of a sidebar category, which the `search` command uses for its filter. Chosen folders are resolved to real paths (`files::roots`) because macOS reports file events by real path.
 
 The indexer (`indexer.rs`) works through a priority queue: documents first, then images, then audio and video, so the fast, common files become searchable first. For each file:
 
@@ -43,7 +43,7 @@ The indexer (`indexer.rs`) works through a priority queue: documents first, then
    - Audio and video: transcribed by Whisper into segments with start and end times (`transcription.rs`). Bounded to 2 hours and decoded in 30-second blocks so memory stays small.
    - Images: the image itself is embedded (chunk 0), and any text Vision OCR finds in it becomes normal text chunks after it, so words in screenshots and photos are searchable by keyword and meaning. Image OCR also runs in the helper process (`--ocr <path>`, 30 second timeout), since ImageIO decoding a crafted file carries the same risk as parsing a PDF.
 2. **Chunk** (`chunker.rs`): about 450 tokens per chunk (measured with the model's tokenizer), 15% overlap, split at paragraphs, then sentences, then words. A chunk never spans two PDF pages, so a hit always reports the right page. Transcript chunks keep the time of their first segment.
-3. **Embed** (`embedding.rs`): documents as `title: {file name} | text: {chunk}`, queries as `task: search result | query: {q}`, images through the vision encoder with a 140-token budget. HEIC is converted with macOS `sips` first.
+3. **Embed** (`embedding.rs`): documents as `title: {file name} | text: {chunk}`, queries as `task: search result | query: {q}`, images through the vision encoder with a 140-token budget. HEIC, GIF, TIFF, BMP and camera RAW are converted to JPEG with macOS `sips` first (`SIPS_EXTENSIONS`).
 4. **Store** (`database.rs`): the file's old chunks are deleted, the new chunks written in one batch, then the `files` row is upserted.
 
 After a run (and at each category boundary, so documents are searchable before media finishes) `finish_batch` compacts the tables and rebuilds the full-text indexes. Only one `finish_batch` runs at a time.
