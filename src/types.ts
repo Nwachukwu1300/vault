@@ -62,4 +62,8 @@ export interface SearchResult {
   snippet: string;
   page: number | null;
   start_ms: number | null;
+  /** Other versions and copies of this file, newest first. */
+  versions: SearchResult[];
+  /** A version with the same bytes as the file it is listed under. */
+  same_content: boolean;
 }

@@ -41,6 +41,7 @@ Finder search only knows file names. You don't remember file names. You remember
 | 🔤 **Reads scans and screenshots** | Text inside photos, screenshots and scanned PDFs is read on device with Apple's built-in OCR, so it's searchable like any document. |
 | 🎙️ **Hears your recordings** | Audio and video are transcribed on your Mac, and results jump to the exact moment something was said. |
 | 📄 **Knows the page** | PDF results tell you which page matched, not just which file. |
+| 🗂️ **Stacks versions** | `report_v2.docx`, `report_final.docx` and a stray copy show up as one result, newest first, with the others a click away. |
 | 🔒 **Nothing leaves your Mac** | No account, no API key, no cloud, no telemetry. After a one-time model download it works with Wi-Fi off. |
 | ⚡ **Fast and always current** | Results while you type (151 to 164 ms on a 10,000-file index). A folder watcher picks up new, changed and deleted files on its own. |
 | 🔋 **Laptop friendly** | Indexing pauses on battery and uses half your cores, so your Mac stays quiet and responsive. |
@@ -110,6 +111,7 @@ macOS only trusts apps that are signed and notarized with a paid Apple Developer
 - **Search** by describing what's inside a file: "team dinner", "invoice from the plumber", "where we talked about the kiln". Narrow it down with **All Files, Images, Videos, Audio** and **Documents** in the sidebar.
 - **Keys:** **↑ / ↓** move through results, **Enter** opens the file, **⌘ Enter** reveals it in Finder, **Esc** clears the search. The preview panel also has **Open** and **Reveal in Finder** buttons.
 - PDF results tell you the page that matched, and audio and video results the moment it was said.
+- **Versions and copies** of one file are stacked into one result led by the newest. Click **3 versions** (or **Duplicate ×2**) to see the rest. If Vault got it wrong, select a file and choose **Not a version of the others**, or stack a lone file with another through **Group with…** in the preview panel.
 - **Staying current:** while Vault is open it picks up new, changed and deleted files on its own. Changes made while it was closed are caught up the next time you open it.
 - **Settings** (the gear at the top right):
   - **Pause indexing on battery** (on by default) waits until you plug in.
@@ -244,7 +246,7 @@ Planned work, in order. Each item names the files it touches so it can be picked
 
 **Stand out**
 
-5. [ ] **Version stacks.** `report_v2.docx` and `report_final.docx` should be one result, newest first, with a control to see the other versions. Group by file name with words like v2, final and draft stripped, same or nearby folder, whole file embedding similarity and text overlap; identical content hashes get a separate "exact duplicate" label, and the user can split or merge groups by hand. *Touches:* `search.rs` (grouping after `fuse`), `database.rs` (a whole file vector and stored manual groups), `indexer.rs`, `lib.rs` (`SCHEMA_VERSION`, new commands), `SearchResults.tsx`, `PreviewPanel.tsx`, `types.ts`.
+5. [x] **Version stacks.** `report_v2.docx` and `report_final.docx` are one result, newest first, with a control to see the other versions. Files stack when their names match with words like v2, final and draft stripped, they sit in the same or a nearby folder, and their mean chunk vectors or words agree; identical content hashes always stack and get an "exact duplicate" label, and the user can split or merge stacks by hand. Grouping runs at search time over the candidates, so nothing new is stored and no reindex is needed. *Touches:* new `versions.rs`, `search.rs`, `database.rs` (`chunk_contents`), `lib.rs` (`link_versions`, `version_links` in the config), `SearchResults.tsx`, `PreviewPanel.tsx`, `MainContent.tsx`, `types.ts`.
 6. [ ] **Search quality eval with published numbers.** Claims about search quality need numbers anyone can check. Build an eval set of about 200 varied files and 100 queries with their expected file, page and timestamp, report Recall@1, Recall@5, MRR (mean reciprocal rank) and median latency, and publish the results here. *Touches:* a new `tests/eval` folder with its sources and licences, an ignored test in `search.rs` next to `fixtures_end_to_end`, `README.md`.
 
 **Later**

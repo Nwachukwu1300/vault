@@ -89,6 +89,8 @@ Full-text indexes cover `chunks.text` and `files.file_name`. A vector (ANN) inde
 
 The three ranked lists are merged with Reciprocal Rank Fusion (each list adds `1 / (60 + rank)` to a file's score), one result per file. An exact filename match (with or without extension, ignoring case) always ranks first. Each result carries the best chunk's snippet with matching words in `<mark>` (HTML-escaped, rendered as React text), plus its page or timestamp, and `match_kind` says which lists found it (for example `keyword+semantic`). Results can be filtered by file type (the sidebar categories).
 
+**Version stacks** (`versions.rs`): after fusion, the candidates are grouped. Identical `content_hash` always stacks. Otherwise two files stack when their `name_key` matches (lowercase stem with v2, final, draft, copy, `(1)` and the like stripped), their folders are at most two steps apart, and their contents agree (cosine of summed chunk vectors ≥ 0.90 or word Jaccard ≥ 0.5, from `database::chunk_contents`). The user's splits and merges (`version_links` in the config, written by the `link_versions` command) override both. Each stack is led by its newest file, takes the place of its best-ranked member, and carries the rest in `versions` (`same_content` marks exact duplicates). `limit` counts stacks.
+
 On a 10,000-file index (80,000 chunks, flat vector scan) search takes 151 to 164 ms median in a release build, against a 300 ms target.
 
 ## Staying in sync
@@ -103,4 +105,4 @@ On a 10,000-file index (80,000 chunks, flat vector scan) search takes 151 to 164
 
 ## Frontend
 
-`src/App.tsx` switches between onboarding, model download, estimate and the main view. The main view has a sidebar of categories (`Sidebar.tsx`), a debounced search bar (`SearchBar.tsx`), results with snippets and page or time badges (`SearchResults.tsx`), a preview panel with Open and Reveal in Finder (`PreviewPanel.tsx`), and an indexing status in the header. Progress arrives as Tauri events from the indexer.
+`src/App.tsx` switches between onboarding, model download, estimate and the main view. The main view has a sidebar of categories (`Sidebar.tsx`), a debounced search bar (`SearchBar.tsx`), results with snippets, page or time badges and expandable version stacks (`SearchResults.tsx`), a preview panel with Open, Reveal in Finder and the split and merge controls (`PreviewPanel.tsx`), and an indexing status in the header. Progress arrives as Tauri events from the indexer.

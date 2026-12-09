@@ -41,14 +41,27 @@ export function Snippet({ html, className = "" }: { html: string; className?: st
   );
 }
 
+/** One visible row: a stack's lead, or one of its versions when expanded. */
+export interface ResultRow {
+  result: SearchResult;
+  lead: SearchResult;
+}
+
+function stackLabel(r: SearchResult): string {
+  const n = r.versions.length + 1;
+  return r.versions.every((v) => v.same_content) ? `Duplicate ×${n}` : `${n} versions`;
+}
+
 interface SearchResultsProps {
-  results: SearchResult[];
+  rows: ResultRow[];
+  expanded: Set<string>;
   selected: number;
   onSelect: (index: number) => void;
   onOpen: (result: SearchResult) => void;
+  onToggle: (lead: SearchResult) => void;
 }
 
-function SearchResults({ results, selected, onSelect, onOpen }: SearchResultsProps) {
+function SearchResults({ rows, expanded, selected, onSelect, onOpen, onToggle }: SearchResultsProps) {
   const selectedRef = useRef<HTMLLIElement>(null);
   useEffect(() => {
     selectedRef.current?.scrollIntoView({ block: "nearest" });
@@ -56,7 +69,7 @@ function SearchResults({ results, selected, onSelect, onOpen }: SearchResultsPro
 
   return (
     <ul role="listbox" aria-label="Search results" className="flex flex-col gap-1">
-      {results.map((r, i) => (
+      {rows.map(({ result: r, lead }, i) => (
         <li
           key={r.file_path}
           ref={i === selected ? selectedRef : undefined}
@@ -65,7 +78,7 @@ function SearchResults({ results, selected, onSelect, onOpen }: SearchResultsPro
           title={r.file_path}
           onClick={() => onSelect(i)}
           onDoubleClick={() => onOpen(r)}
-          className={`flex gap-3 px-4 py-3 rounded-xl cursor-default transition-colors duration-100 ${
+          className={`flex gap-3 ${r === lead ? "px-4" : "pl-12 pr-4"} py-3 rounded-xl cursor-default transition-colors duration-100 ${
             i === selected
               ? "bg-accent-light/50 dark:bg-accent/10"
               : "hover:bg-zinc-50 dark:hover:bg-zinc-800/60"
@@ -80,6 +93,23 @@ function SearchResults({ results, selected, onSelect, onOpen }: SearchResultsPro
               <span className="shrink-0 text-[10px] uppercase tracking-wide px-1.5 py-0.5 rounded bg-zinc-100 dark:bg-zinc-800 text-zinc-500 dark:text-zinc-400">
                 {r.file_type}
               </span>
+              {r !== lead && (
+                <span className="shrink-0 text-xs text-zinc-400 dark:text-zinc-500">
+                  {r.same_content ? "Exact duplicate" : "Older version"}
+                </span>
+              )}
+              {r === lead && r.versions.length > 0 && (
+                <button
+                  aria-expanded={expanded.has(r.file_path)}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    onToggle(r);
+                  }}
+                  className="shrink-0 ml-auto text-xs px-2 py-0.5 rounded-full border border-zinc-200 dark:border-zinc-700 text-zinc-500 dark:text-zinc-400 hover:bg-zinc-100 dark:hover:bg-zinc-800"
+                >
+                  {expanded.has(r.file_path) ? "▾" : "▸"} {stackLabel(r)}
+                </button>
+              )}
             </div>
             {r.snippet && <Snippet html={r.snippet} className="mt-1 line-clamp-2" />}
           </div>

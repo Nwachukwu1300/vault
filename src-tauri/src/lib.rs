@@ -11,6 +11,7 @@ mod search;
 #[cfg(test)]
 mod test_pdf;
 mod transcription;
+mod versions;
 mod watcher;
 
 use database::{get_database_path, VectorDatabase};
@@ -38,6 +39,9 @@ pub struct AppConfig {
     pub schema_version: u32,
     #[serde(default = "default_true")]
     pub pause_on_battery: bool,
+    /// Version stacks the user split or merged by hand.
+    #[serde(default)]
+    pub version_links: Vec<versions::VersionLink>,
 }
 
 fn default_true() -> bool {
@@ -96,6 +100,7 @@ impl Default for AppConfig {
             onboarding_complete: false,
             schema_version: SCHEMA_VERSION,
             pause_on_battery: true,
+            version_links: Vec::new(),
         }
     }
 }
@@ -344,7 +349,17 @@ async fn search(
     };
     let db = state.database.read().await.clone().ok_or("Database not initialized")?;
     let embedder = state.embedder().await?;
-    search::search(&db, embedder, &query, file_types.as_deref(), limit.unwrap_or(30).min(200)).await
+    let links = load_config().await?.map(|c| c.version_links).unwrap_or_default();
+    search::search(&db, embedder, &query, file_types.as_deref(), &links, limit.unwrap_or(30).min(200)).await
+}
+
+/// Take `path` out of the version stack it shares with `others`
+/// (`together: false`), or stack it with them (`true`).
+#[tauri::command]
+async fn link_versions(path: String, others: Vec<String>, together: bool) -> Result<(), String> {
+    let mut config = load_config().await?.unwrap_or_default();
+    versions::set_links(&mut config.version_links, &path, &others, together);
+    write_config(&config)
 }
 
 /// Only paths Vault has indexed may be opened, so the frontend can't be
@@ -577,6 +592,7 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             search,
+            link_versions,
             open_file,
             reveal_in_finder,
             get_model_status,
@@ -614,5 +630,6 @@ mod tests {
         assert!(old.schema_version < SCHEMA_VERSION);
         // Configs from before the setting existed pause on battery.
         assert!(old.pause_on_battery);
+        assert!(old.version_links.is_empty());
     }
 }

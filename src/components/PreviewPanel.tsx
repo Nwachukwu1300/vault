@@ -22,11 +22,16 @@ export function formatTimestamp(ms: number): string {
 
 interface PreviewPanelProps {
   result: SearchResult;
+  /** The rest of the version stack this file is in; empty when it stands alone. */
+  stackmates: SearchResult[];
+  /** Other results it could be stacked with by hand. */
+  candidates: SearchResult[];
   onOpen: () => void;
   onReveal: () => void;
+  onLink: (others: string[], together: boolean) => void;
 }
 
-function PreviewPanel({ result: r, onOpen, onReveal }: PreviewPanelProps) {
+function PreviewPanel({ result: r, stackmates, candidates, onOpen, onReveal, onLink }: PreviewPanelProps) {
   const location =
     r.page != null ? `Page ${r.page}` : r.start_ms != null ? `At ${formatTimestamp(r.start_ms)}` : null;
   const rows: [string, string][] = [
@@ -76,6 +81,35 @@ function PreviewPanel({ result: r, onOpen, onReveal }: PreviewPanelProps) {
           </div>
         ))}
       </dl>
+
+      <div className="mt-6 text-sm">
+        {stackmates.length > 0 ? (
+          <button
+            onClick={() => onLink(stackmates.map((s) => s.file_path), false)}
+            className="text-zinc-500 dark:text-zinc-400 underline underline-offset-2 hover:text-zinc-700 dark:hover:text-zinc-200"
+          >
+            Not a version of the others
+          </button>
+        ) : (
+          candidates.length > 0 && (
+            <label className="flex flex-col gap-1 text-zinc-400 dark:text-zinc-500">
+              Group with…
+              <select
+                value=""
+                onChange={(e) => e.target.value && onLink([e.target.value], true)}
+                className="py-1.5 px-2 rounded-lg border border-zinc-200 dark:border-zinc-700 bg-white dark:bg-zinc-800 text-zinc-700 dark:text-zinc-300"
+              >
+                <option value="">Choose a file</option>
+                {candidates.map((c) => (
+                  <option key={c.file_path} value={c.file_path}>
+                    {c.file_name}
+                  </option>
+                ))}
+              </select>
+            </label>
+          )
+        )}
+      </div>
     </aside>
   );
 }

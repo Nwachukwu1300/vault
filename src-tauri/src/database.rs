@@ -84,6 +84,7 @@ pub struct FileInfo {
     pub file_type: String,
     pub size_bytes: i64,
     pub last_modified: i64,
+    pub content_hash: String,
 }
 
 /// Filter for `path` itself and anything inside it as a folder.
@@ -106,7 +107,8 @@ fn like_escape(s: &str) -> String {
         .collect()
 }
 
-const FILE_INFO_COLUMNS: [&str; 6] = ["file_id", "file_path", "file_name", "file_type", "size_bytes", "last_modified"];
+const FILE_INFO_COLUMNS: [&str; 7] =
+    ["file_id", "file_path", "file_name", "file_type", "size_bytes", "last_modified", "content_hash"];
 const CHUNK_HIT_COLUMNS: [&str; 5] = ["file_id", "chunk_index", "text", "page", "start_ms"];
 
 /// What the indexer needs to decide whether a file must be redone.
@@ -403,6 +405,37 @@ impl VectorDatabase {
         file_infos(&batches)
     }
 
+    /// Every chunk's text and vector for these files, as (file_id, text, vector).
+    pub async fn chunk_contents(&self, ids: &[String]) -> Result<Vec<(String, String, Vec<f32>)>, String> {
+        if ids.is_empty() {
+            return Ok(Vec::new());
+        }
+        let list = ids.iter().map(|i| sql_str(i)).collect::<Vec<_>>().join(", ");
+        let batches = collect(
+            self.chunks
+                .query()
+                .only_if(format!("file_id IN ({list})"))
+                .select(Select::columns(&["file_id", "text", "vector"])),
+        )
+        .await?;
+        let mut out = Vec::new();
+        for b in &batches {
+            let (id, text) = (str_col(b, "file_id")?, str_col(b, "text")?);
+            let vectors = col::<FixedSizeListArray>(b, "vector")?;
+            let values = vectors
+                .values()
+                .as_any()
+                .downcast_ref::<Float32Array>()
+                .ok_or("Column vector has the wrong type")?;
+            for i in 0..b.num_rows() {
+                let start = vectors.value_offset(i) as usize;
+                let vector = values.values()[start..start + VECTOR_DIMENSION].to_vec();
+                out.push((id.value(i).to_string(), text.value(i).to_string(), vector));
+            }
+        }
+        Ok(out)
+    }
+
     /// After an indexing run: merge the many small writes into larger
     /// fragments, then rebuild the full-text indexes over the new rows.
     pub async fn finish_batch(&self) -> Result<(), String> {
@@ -468,6 +501,7 @@ fn file_infos(batches: &[RecordBatch]) -> Result<Vec<FileInfo>, String> {
     for b in batches {
         let (id, path, name, ty) =
             (str_col(b, "file_id")?, str_col(b, "file_path")?, str_col(b, "file_name")?, str_col(b, "file_type")?);
+        let hash = str_col(b, "content_hash")?;
         let size = col::<Int64Array>(b, "size_bytes")?;
         let mtime = col::<TimestampMillisecondArray>(b, "last_modified")?;
         for i in 0..b.num_rows() {
@@ -478,6 +512,7 @@ fn file_infos(batches: &[RecordBatch]) -> Result<Vec<FileInfo>, String> {
                 file_type: ty.value(i).into(),
                 size_bytes: size.value(i),
                 last_modified: mtime.value(i),
+                content_hash: hash.value(i).into(),
             });
         }
     }
