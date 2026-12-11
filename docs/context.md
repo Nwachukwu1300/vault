@@ -31,13 +31,18 @@ All under `~/Library/Application Support/com.vault.app/`:
 
 ## How a file is indexed
 
-`files.rs` decides what is indexed: by extension (documents `pdf docx`, `html htm` and the plain-text list `TEXT_EXTENSIONS`: `txt md csv tsv json jsonl log tex org yaml yml toml ini` plus common code files, images `jpg jpeg png webp heic gif tif tiff bmp dng cr2 nef`, audio `mp3 wav m4a aac flac ogg oga aif aiff`, video `mp4 mov`), skipping hidden files, Office `~$` lock files, generated files (`package-lock.json`, `yarn.lock`, `pnpm-lock.yaml`, `*.min.js`, `*.min.css`) and folders like `node_modules`. `files::extensions` gives the extensions of a sidebar category, which the `search` command uses for its filter. Chosen folders are resolved to real paths (`files::roots`) because macOS reports file events by real path.
+`files.rs` decides what is indexed: by extension (documents `pdf`, the office list `docx doc rtf odt pptx xlsx epub pages key numbers`, `html htm` and the plain-text list `TEXT_EXTENSIONS`: `txt md csv tsv json jsonl log tex org yaml yml toml ini` plus common code files, images `jpg jpeg png webp heic gif tif tiff bmp dng cr2 nef`, audio `mp3 wav m4a aac flac ogg oga aif aiff`, video `mp4 mov`), skipping hidden files, Office `~$` lock files, generated files (`package-lock.json`, `yarn.lock`, `pnpm-lock.yaml`, `*.min.js`, `*.min.css`) and folders like `node_modules`. `files::extensions` gives the extensions of a sidebar category, which the `search` command uses for its filter. Chosen folders are resolved to real paths (`files::roots`) because macOS reports file events by real path.
 
 The indexer (`indexer.rs`) works through a priority queue: documents first, then images, then audio and video, so the fast, common files become searchable first. For each file:
 
 1. **Extract** (`extract.rs`):
    - PDF: one text segment per page. Parsed in a helper process (see below). Pages with no text layer (scans) are read with OCR (`ocr.rs`, Apple's Vision framework), also in a helper process, up to 300 pages per file. A PDF with no text even after OCR is recorded as failed with "No text found".
    - DOCX: text from `word/document.xml`.
+   - DOC, RTF, ODT: `/usr/bin/textutil -convert txt -stdout` in a child process (`run_capped`, 60 s timeout, killed on drop). Over 10 MB of text fails.
+   - PPTX: one segment per slide, `page` = slide number, in the order of `ppt/presentation.xml` resolved through its `.rels` (`ordered_parts`). Speaker notes aren't read.
+   - XLSX: one segment per sheet, `page` = sheet number, starting `Sheet: <name>`, then a line per row with tab-separated cells (shared strings, inline strings, numbers, booleans; the values Excel saved, not formulas).
+   - EPUB: one segment per readable spine document (`META-INF/container.xml`, then the OPF spine), each through `html_text`, numbered as chapters.
+   - Pages, Keynote, Numbers: `QuickLook/Preview.pdf` through `pdf_pages` when present (iWork '09), otherwise `preview.jpg` through OCR as page 1. Zip parts are read through `zip_entry`, which refuses parts over 50 MB unpacked and stops a document past 200 MB unpacked in total. PPTX, XLSX and EPUB text stops at 10 MB (`check_text_budget`, and per cell in `sheet_rows`).
    - Plain text (`TEXT_EXTENSIONS`): read as text (`read_text`). Files over 10 MB fail with "Text file too large to index", a NUL byte in the first 8 KB fails with "Not a text file", and a UTF-16 byte-order mark is decoded as UTF-16; anything else is lossy UTF-8.
    - HTML: `read_text`, then `html_text` with a lenient `quick_xml` reader. Text in `script`, `style`, `noscript`, `template` and `svg` is dropped, block tags start a new line and HTML entities are resolved. On a parse error the text read so far is kept.
    - Audio and video: transcribed by Whisper into segments with start and end times (`transcription.rs`). Bounded to 2 hours and decoded in 30-second blocks so memory stays small.

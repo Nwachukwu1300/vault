@@ -46,7 +46,7 @@ Finder search only knows file names. You don't remember file names. You remember
 | ⚡ **Fast and always current** | Results while you type (151 to 164 ms on a 10,000-file index). A folder watcher picks up new, changed and deleted files on its own. |
 | 🔋 **Laptop friendly** | Indexing pauses on battery and uses half your cores, so your Mac stays quiet and responsive. |
 
-**Understands:** PDF · DOCX · HTML · plain text, Markdown, CSV, JSON and code · JPEG · PNG · WebP · HEIC · GIF · TIFF · BMP · camera RAW (DNG, CR2, NEF) · MP3 · WAV · M4A (including HE-AAC) · AAC · FLAC · Ogg Vorbis · AIFF · MP4 · MOV
+**Understands:** PDF · Word (DOCX, DOC) · RTF · ODT · PowerPoint (PPTX) · Excel (XLSX) · EPUB · Pages, Keynote and Numbers (first page) · HTML · plain text, Markdown, CSV, JSON and code · JPEG · PNG · WebP · HEIC · GIF · TIFF · BMP · camera RAW (DNG, CR2, NEF) · MP3 · WAV · M4A (including HE-AAC) · AAC · FLAC · Ogg Vorbis · AIFF · MP4 · MOV
 
 ## Install
 
@@ -138,7 +138,7 @@ flowchart TB
     IDX --> SRCH
 ```
 
-1. **Extract.** PDFs are read page by page, other documents (DOCX, HTML, and plain text such as TXT, Markdown, CSV, JSON, logs and code) as text, and audio and video are transcribed by Whisper with timestamps.
+1. **Extract.** PDFs are read page by page, PowerPoint by slide, Excel by sheet and EPUB by chapter, other documents (Word, RTF, ODT, HTML, and plain text such as TXT, Markdown, CSV, JSON, logs and code) as text, and audio and video are transcribed by Whisper with timestamps.
 2. **Embed.** Text is split into chunks of about 450 tokens that never span two PDF pages. Each chunk, and each photo, becomes a 768-number "meaning vector" from [EmbeddingGemma 2](https://huggingface.co/google/embeddinggemma-2) running on your CPU. Text and images share the same space, so words can match pictures.
 3. **Store.** Everything lives in a local [LanceDB](https://lancedb.com) database: one table of files and one of chunks, with vectors and a full-text index.
 4. **Search.** Every query runs three searches at once (file name, keywords and meaning) and merges them with [Reciprocal Rank Fusion](https://plg.uwaterloo.ca/~gvcormac/cormacksigir09-rrf.pdf). An exact file name always comes first.
@@ -279,7 +279,12 @@ Planned work, in order. Each item names the files it touches so it can be picked
 
 **Later**
 
-7. [ ] **More office formats.** Use macOS's `textutil` for DOC, RTF and ODT. Read PPTX and XLSX the way `docx_text` reads DOCX, with slide numbers in the `page` field and sheet names kept. Treat each EPUB chapter as a page, and read Pages, Keynote and Numbers files through their embedded QuickLook preview PDF. *Touches:* `extract.rs` (`document_text`), `files.rs`, `SearchResults.tsx` (a "slide 7" badge).
+7. [x] **More office formats.**
+   - **DOC, RTF and ODT:** macOS's `textutil` converts them, in a child process.
+   - **PPTX, XLSX and EPUB:** read straight from the zip, in document order, with the slide, sheet or chapter number in the `page` field. Sheet names are kept, and the preview panel says "Slide 7", "Sheet 2" or "Chapter 3".
+   - **Pages, Keynote and Numbers:** iWork '09 files are read through their preview PDF. Newer files only carry a JPEG of the first page, so only page 1 is searchable (read with OCR).
+
+   *Touches:* `extract.rs`, `files.rs`, `PreviewPanel.tsx`.
 8. [ ] **Videos with no speech.** Screen recordings and silent clips fail with "No speech found". Take a frame every few seconds with AVFoundation's `AVAssetImageGenerator`, embed it with the vision model and store it with its `start_ms`; a smaller first step is one thumbnail per video with `qlmanage`. *Touches:* `extract.rs`, `indexer.rs` (`embed_file`), `embedding.rs` (embed an image from memory), `Cargo.toml`.
 9. [ ] **Load models from a folder.** Without internet on first launch Vault can't start. Add a button that imports model files copied from a USB stick and checks them against the SHA256 values in `models::MANIFEST`. *Touches:* `models.rs`, `lib.rs` (a new command), `ModelDownload.tsx`.
 

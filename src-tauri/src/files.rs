@@ -33,6 +33,8 @@ pub const TEXT_EXTENSIONS: &[&str] = &[
     "sh", "zsh", "sql", "css", "scss", "r", "lua", "dart",
 ];
 pub const HTML_EXTENSIONS: [&str; 2] = ["html", "htm"];
+/// Office, e-book and iWork documents, read in extract.rs.
+const OFFICE_EXTENSIONS: [&str; 10] = ["docx", "doc", "rtf", "odt", "pptx", "xlsx", "epub", "pages", "key", "numbers"];
 /// Machine-written files that would bury real results.
 const GENERATED_FILES: [&str; 3] = ["package-lock.json", "yarn.lock", "pnpm-lock.yaml"];
 
@@ -45,7 +47,7 @@ pub fn categorize_file(path: &Path) -> Option<(Priority, String)> {
     }
     let extension = path.extension()?.to_str()?.to_lowercase();
     let priority = match extension.as_str() {
-        "pdf" | "docx" => Priority::Document,
+        e if e == "pdf" || OFFICE_EXTENSIONS.contains(&e) => Priority::Document,
         e if TEXT_EXTENSIONS.contains(&e) || HTML_EXTENSIONS.contains(&e) => Priority::Document,
         e if IMAGE_EXTENSIONS.contains(&e) => Priority::Image,
         e if AUDIO_EXTENSIONS.contains(&e) => Priority::Audio,
@@ -58,7 +60,7 @@ pub fn categorize_file(path: &Path) -> Option<(Priority, String)> {
 /// The extensions in a sidebar category, for the search filter.
 pub fn extensions(category: &str) -> Option<Vec<&'static str>> {
     Some(match category {
-        "documents" => [&["pdf", "docx"][..], TEXT_EXTENSIONS, &HTML_EXTENSIONS].concat(),
+        "documents" => [&["pdf"][..], &OFFICE_EXTENSIONS, TEXT_EXTENSIONS, &HTML_EXTENSIONS].concat(),
         "images" => IMAGE_EXTENSIONS.to_vec(),
         "audio" => AUDIO_EXTENSIONS.to_vec(),
         "videos" => VIDEO_EXTENSIONS.to_vec(),

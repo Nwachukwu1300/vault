@@ -20,6 +20,9 @@ export function formatTimestamp(ms: number): string {
   return h > 0 ? `${h}:${String(m).padStart(2, "0")}:${s}` : `${m}:${s}`;
 }
 
+/** What a result's `page` counts, by file type; everything else has pages. */
+const PAGE_WORDS: Record<string, string> = { pptx: "Slide", key: "Slide", xlsx: "Sheet", numbers: "Sheet", epub: "Chapter" };
+
 interface PreviewPanelProps {
   result: SearchResult;
   /** The rest of the version stack this file is in; empty when it stands alone. */
@@ -33,7 +36,9 @@ interface PreviewPanelProps {
 
 function PreviewPanel({ result: r, stackmates, candidates, onOpen, onReveal, onLink }: PreviewPanelProps) {
   const location =
-    r.page != null ? `Page ${r.page}` : r.start_ms != null ? `At ${formatTimestamp(r.start_ms)}` : null;
+    r.page != null
+      ? `${PAGE_WORDS[r.file_type.toLowerCase()] ?? "Page"} ${r.page}`
+      : r.start_ms != null ? `At ${formatTimestamp(r.start_ms)}` : null;
   const rows: [string, string][] = [
     ["Type", r.file_type.toUpperCase()],
     ["Size", formatSize(r.size_bytes)],

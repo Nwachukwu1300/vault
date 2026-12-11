@@ -139,6 +139,22 @@ Short records of choices made during the local first rework. Newest at the botto
 - **Measure, don't gate.** The test asserts nothing about the scores. It needs the downloads and the models, so it can't run in CI, and a threshold would get loosened the first time it failed. The numbers go in the README instead.
 - **No search changes in this item.** The weak spots it found (photos ranked below text, underscores in file names) are left for a later change, so these numbers describe the search as it shipped.
 
+## More office formats (roadmap item 7)
+
+- **textutil for DOC, RTF and ODT, not a Rust parser.** macOS already ships a converter for all three, so there's no new dependency. It runs as a child process with a timeout, so a crafted file can hang or crash `textutil` but not Vault. The input format is pinned from the extension (`-format doc`). Left to sniff, `textutil` opens HTML renamed to `.doc` with WebKit, which can fetch remote images, so indexing a file could reveal your IP address to whoever made it.
+- **PPTX, XLSX and EPUB read straight from the zip** with `zip` and `quick_xml`, which DOCX already used. Order comes from the main part and its `.rels` (or the EPUB spine), not file names: PowerPoint keeps `slide1.xml` as the name of a slide that was moved to the end.
+- **The position goes in `page`.** Slide, sheet and chapter numbers reuse the existing page field, so search, the chunker and the index need no change. The preview panel picks the word ("Slide", "Sheet", "Chapter") from the file type.
+- **Size limits that hold for crafted files.** These formats are zips from anywhere, and a few kilobytes can inflate to gigabytes. There are four limits:
+  - **Per part:** each part is capped at 50 MB unpacked. The read itself is capped too, since a zip's declared size can lie.
+  - **Per document:** a whole document may unpack at most 200 MB, so a deck listing one huge slide a thousand times stops early. Bytes from a refused part count too. Parts and chapters listed twice (by path) are read once.
+  - **Text:** a document's text stops at the 10 MB plain-text limit, checked cell by cell in spreadsheets, where many cells can point at one huge shared string.
+  - **Child processes:** `textutil` and the PDF helper have their output capped as it arrives, and are killed past it. Their stderr is drained separately, so a chatty child can't stall.
+
+  DOCX now goes through the same checks.
+- **iWork: first page only for newer files.** Since 2013, Pages, Keynote and Numbers store text in Apple's private binary format. The only readable content is `preview.jpg` (page 1), so that gets OCR. iWork '09 files still carry `QuickLook/Preview.pdf` and are read in full. Exporting through the apps with AppleScript would read everything, but needs the apps installed and an Automation permission, so it was left out.
+- **`.key` is also a common name for private keys.** A PEM key isn't a zip, so it fails as "Not a valid KEY" without being read into the index.
+- **No schema bump.** Files with the new extensions were never stored, so the launch catch-up indexes them on its own.
+
 ## Distribution (unsigned for now)
 
 - **GitHub Releases, not the App Store.** The App Store sandbox conflicts with watching any chosen folder, re-running the app as the PDF helper, and calling `pmset` and `sips`.
