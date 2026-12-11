@@ -471,6 +471,30 @@ impl VectorDatabase {
         Ok(())
     }
 
+    /// Eval: every chunk as (file_path, page, start_ms, end_ms, text), in file order.
+    #[cfg(test)]
+    pub async fn all_chunks(&self) -> Result<Vec<(String, Option<u32>, Option<i64>, Option<i64>, String)>, String> {
+        let query = self.chunks.query().select(Select::columns(&["file_path", "chunk_index", "page", "start_ms", "end_ms", "text"]));
+        let mut out = Vec::new();
+        for b in collect(query).await? {
+            let (path, text) = (str_col(&b, "file_path")?, str_col(&b, "text")?);
+            let index = col::<UInt32Array>(&b, "chunk_index")?;
+            let page = col::<UInt32Array>(&b, "page")?;
+            let (start, end) = (col::<Int64Array>(&b, "start_ms")?, col::<Int64Array>(&b, "end_ms")?);
+            for i in 0..b.num_rows() {
+                out.push((
+                    (path.value(i).to_string(), index.value(i)),
+                    page.is_valid(i).then(|| page.value(i)),
+                    start.is_valid(i).then(|| start.value(i)),
+                    end.is_valid(i).then(|| end.value(i)),
+                    text.value(i).to_string(),
+                ));
+            }
+        }
+        out.sort_by(|a, b| a.0.cmp(&b.0));
+        Ok(out.into_iter().map(|((path, _), page, start, end, text)| (path, page, start, end, text)).collect())
+    }
+
     /// Test setup: many new files in two writes instead of several per file.
     #[cfg(test)]
     pub async fn bulk_insert(&self, files: &[(FileRow, Vec<ChunkRow>)]) -> Result<(), String> {

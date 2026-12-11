@@ -157,6 +157,34 @@ flowchart TB
 
 The full architecture is in [`docs/context.md`](docs/context.md), the build history in [`docs/stages.md`](docs/stages.md), and the reasoning behind every choice in [`docs/decisions.md`](docs/decisions.md).
 
+## Search quality
+
+Measured on 191 public files and 104 queries with known answers (details in [`tests/eval`](tests/eval/README.md)):
+
+- **Files:** books as text, HTML and DOCX, USGS fact sheets, photos, scans, CSV and JSON, recordings and videos.
+- **The test:** a query counts only if Vault returns the right file. When the query names one, the result must also be on the right PDF page or jump to the right moment in a recording.
+- **Run on:** an M1 MacBook with 8 GB of RAM.
+
+| Queries | Count | Recall@1 | Recall@5 | MRR | Median latency |
+|---|---|---|---|---|---|
+| Rare words (keyword) | 20 | 0.80 | 0.95 | 0.88 | 83 ms |
+| Described in other words (meaning) | 29 | 0.62 | 0.86 | 0.74 | 90 ms |
+| Part of the file name | 11 | 0.45 | 1.00 | 0.73 | 79 ms |
+| What a photo shows | 16 | 0.00 | 0.19 | 0.12 | 84 ms |
+| Text in a scan (OCR) | 8 | 1.00 | 1.00 | 1.00 | 88 ms |
+| The right PDF page | 11 | 0.82 | 0.82 | 0.82 | 90 ms |
+| The right moment in audio or video | 9 | 0.78 | 0.89 | 0.81 | 90 ms |
+| **All** | **104** | **0.61** | **0.80** | **0.71** | **86 ms** |
+
+Recall@k is the share of queries whose answer is in the top k results. MRR (mean reciprocal rank) averages 1/rank, so 1.0 means always first.
+
+Two weak spots stand out:
+
+- **Photos rank low**: only 3 of 16 reach the top 5, and 4 miss the top 10. Text files match a query by both keyword and meaning, so they outrank images, which can only match by meaning.
+- **File names with underscores** (`chamber_music.docx`) don't count as an exact match for "chamber music", so a file whose contents mention those words can come first.
+
+Run it yourself with `bash tests/eval/fetch.sh`, then `cargo test --release --lib eval_search_quality -- --ignored --nocapture` in `src-tauri`.
+
 ## Privacy
 
 Vault makes exactly one kind of network request: downloading its model files from Hugging Face on first launch. Each URL is pinned to a fixed commit and every file is checked against a SHA256 hash. After that, indexing and search never touch the network. Your files, the index and your searches stay in `~/Library/Application Support/com.vault.app`. **Reset** in Settings deletes the index and settings (your files are never touched).
@@ -247,7 +275,7 @@ Planned work, in order. Each item names the files it touches so it can be picked
 **Stand out**
 
 5. [x] **Version stacks.** `report_v2.docx` and `report_final.docx` are one result, newest first, with a control to see the other versions. Files stack when their names match with words like v2, final and draft stripped, they sit in the same or a nearby folder, and their mean chunk vectors or words agree; identical content hashes always stack and get an "exact duplicate" label, and the user can split or merge stacks by hand. Grouping runs at search time over the candidates, so nothing new is stored and no reindex is needed. *Touches:* new `versions.rs`, `search.rs`, `database.rs` (`chunk_contents`), `lib.rs` (`link_versions`, `version_links` in the config), `SearchResults.tsx`, `PreviewPanel.tsx`, `MainContent.tsx`, `types.ts`.
-6. [ ] **Search quality eval with published numbers.** Claims about search quality need numbers anyone can check. Build an eval set of about 200 varied files and 100 queries with their expected file, page and timestamp, report Recall@1, Recall@5, MRR (mean reciprocal rank) and median latency, and publish the results here. *Touches:* a new `tests/eval` folder with its sources and licences, an ignored test in `search.rs` next to `fixtures_end_to_end`, `README.md`.
+6. [x] **Search quality eval with published numbers.** 191 public files (downloaded and checked against SHA256 hashes by `tests/eval/fetch.sh`) and 104 queries with their expected file, page and moment. The ignored `eval_search_quality` test reports Recall@1, Recall@5, MRR and median latency per kind of query, published under [Search quality](#search-quality). *Touches:* `tests/eval` (sources, licences, queries, fetch script), `search.rs`, `database.rs` (`all_chunks`, test only), `README.md`.
 
 **Later**
 

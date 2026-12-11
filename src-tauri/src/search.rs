@@ -449,6 +449,112 @@ mod tests {
         assert!(hit.snippet.contains("<mark>ceramic</mark>"), "{}", hit.snippet);
     }
 
+    /// Roadmap item 6: about 200 public files (fetched by tests/eval/fetch.sh)
+    /// and the queries in tests/eval/queries.tsv. Prints Recall@1, Recall@5,
+    /// MRR and median latency as Markdown for the README. A hit must be the
+    /// right file, on the right page and at the right moment when the query
+    /// names them. The index is kept in files/.index, so re-runs only search.
+    /// Set VAULT_EVAL_DUMP=<path> to write every chunk out for writing queries.
+    /// Run with `cargo test --release --lib eval_search_quality -- --ignored --nocapture`.
+    #[tokio::test]
+    #[ignore]
+    async fn eval_search_quality() {
+        let eval = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../tests/eval");
+        let files = eval.join("files");
+        assert!(files.join("texts").is_dir(), "run tests/eval/fetch.sh first");
+
+        // Like index_folder, but a public file that fails is reported, not fatal.
+        let db = Arc::new(VectorDatabase::open(files.join(".index")).await.unwrap());
+        let embedder = Arc::new(Embedder::load(&crate::models::models_dir()).unwrap());
+        let mut indexer = crate::indexer::Indexer::new(db.clone(), embedder.clone());
+        indexer.reconcile(&[files.to_string_lossy().into_owned()]).await.unwrap();
+        let started = std::time::Instant::now();
+        let mut rx = indexer.start();
+        let mut errors = std::collections::BTreeSet::new();
+        while let Some(p) = rx.recv().await {
+            errors.extend(p.last_error);
+            if !p.is_indexing {
+                break;
+            }
+        }
+        println!("Indexed {} files in {:?}. Errors: {errors:#?}", db.count().await.unwrap(), started.elapsed());
+
+        let chunks = db.all_chunks().await.unwrap();
+        if let Ok(path) = std::env::var("VAULT_EVAL_DUMP") {
+            let out: String = chunks
+                .iter()
+                .map(|(file, page, start, end, text)| format!("=== {file} p{page:?} t{start:?}-{end:?}\n{text}\n"))
+                .collect();
+            std::fs::write(path, out).unwrap();
+        }
+
+        search(&db, embedder.clone(), "warm up", None, &[], 10).await.unwrap();
+        let mut rows: Vec<(String, Option<usize>, std::time::Duration)> = Vec::new();
+        let mut misses = Vec::new();
+        let queries = std::fs::read_to_string(eval.join("queries.tsv")).unwrap();
+        for line in queries.lines().filter(|l| !l.is_empty() && !l.starts_with('#')) {
+            let [q, expected, page, at, kind] = line.split('\t').collect::<Vec<_>>()[..] else {
+                panic!("not 5 columns: {line}")
+            };
+            assert!(files.join(expected).is_file(), "{expected} is not in tests/eval/files");
+            let page: Option<u32> = (page != "-").then(|| page.parse().unwrap());
+            let at: Option<i64> = (at != "-").then(|| {
+                let (m, s) = at.split_once(':').unwrap();
+                (m.parse::<i64>().unwrap() * 60 + s.parse::<i64>().unwrap()) * 1000
+            });
+            let start = std::time::Instant::now();
+            let r = search(&db, embedder.clone(), q, None, &[], 10).await.unwrap();
+            let took = start.elapsed();
+            let hit = |x: &SearchResult| {
+                x.file_path.ends_with(&format!("/{expected}"))
+                    && page.is_none_or(|p| x.page == Some(p))
+                    && at.is_none_or(|t| {
+                        chunks.iter().any(|(file, _, s, e, _)| {
+                            *file == x.file_path && *s == x.start_ms && s.is_some_and(|s| s <= t) && e.is_some_and(|e| t <= e)
+                        })
+                    })
+            };
+            // A file inside a version stack counts at the stack's rank.
+            let rank = r.iter().position(|x| std::iter::once(x).chain(&x.versions).any(hit)).map(|i| i + 1);
+            if rank != Some(1) {
+                let top = r.first().map_or(String::new(), |x| format!("{} p{:?} t{:?}", x.file_name, x.page, x.start_ms));
+                misses.push(format!("| {kind} | {q} | {expected} | {} | {top} |", rank.map_or("-".into(), |r| r.to_string())));
+            }
+            rows.push((kind.to_string(), rank, took));
+        }
+        if rows.is_empty() {
+            return;
+        }
+
+        let report = |name: &str, rows: Vec<&(String, Option<usize>, std::time::Duration)>| {
+            let n = rows.len() as f32;
+            let recall = |k: usize| rows.iter().filter(|r| r.1.is_some_and(|x| x <= k)).count() as f32 / n;
+            let mrr = rows.iter().map(|r| r.1.map_or(0.0, |x| 1.0 / x as f32)).sum::<f32>() / n;
+            let mut times: Vec<_> = rows.iter().map(|r| r.2).collect();
+            times.sort();
+            println!(
+                "| {name} | {} | {:.2} | {:.2} | {:.2} | {} ms |",
+                rows.len(),
+                recall(1),
+                recall(5),
+                mrr,
+                times[times.len() / 2].as_millis()
+            );
+        };
+        println!("\n| Queries | Count | Recall@1 | Recall@5 | MRR | Median latency |\n|---|---|---|---|---|---|");
+        let mut kinds: Vec<&str> = rows.iter().map(|r| r.0.as_str()).collect();
+        kinds.sort();
+        kinds.dedup();
+        for kind in kinds {
+            report(kind, rows.iter().filter(|r| r.0 == kind).collect());
+        }
+        report("**All**", rows.iter().collect());
+        println!("\nNot at rank 1:\n\n| Kind | Query | Expected | Rank | Top result |\n|---|---|---|---|---|");
+        for m in &misses {
+            println!("{m}");
+        }
+    }
+
     /// Full pipeline with the real models: index a folder, then search it.
     /// Run with `cargo test --release end_to_end -- --ignored --nocapture`.
     /// Set VAULT_TEST_IMAGE to a cat photo to include the image check.

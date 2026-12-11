@@ -131,6 +131,14 @@ Short records of choices made during the local first rework. Newest at the botto
 - **Manual splits and merges live in the config**, as path pairs (`version_links`), not in LanceDB: there are only a handful, and the config already has a read and write path. A newer link for the same pair replaces the older one. Known limit: renaming a file drops its links; rewrite them in `move_path` if that bites.
 - **Newest leads.** The stack takes the rank of its best-matching member but shows the newest file, since that's usually the one you want to open.
 
+## Search quality eval (roadmap item 6)
+
+- **Public files, downloaded, not committed.** Real files test real extraction (Gutenberg's HTML, USGS PDF layouts, LibriVox recordings, Commons photos), and every one has a clear licence. They come to 155 MB, so `sources.tsv` pins each by URL and SHA256 and `fetch.sh` fails loudly if a source changes. Wikimedia throttles bulk downloads of original photos, so photos come as its standard 1280 px thumbnails, which is still more than the vision model uses.
+- **Strict hits.** A query names its file, and its page or moment when that's the point. A result on the right file but the wrong page counts as a miss, because jumping to the page is a feature Vault claims.
+- **Moments come from Vault's own transcripts.** No independent transcriber runs on this Mac. The expected moment is the middle of a chunk that no other chunk overlaps, so the check measures whether search lands on the right stretch of a recording, not Whisper's accuracy.
+- **Measure, don't gate.** The test asserts nothing about the scores. It needs the downloads and the models, so it can't run in CI, and a threshold would get loosened the first time it failed. The numbers go in the README instead.
+- **No search changes in this item.** The weak spots it found (photos ranked below text, underscores in file names) are left for a later change, so these numbers describe the search as it shipped.
+
 ## Distribution (unsigned for now)
 
 - **GitHub Releases, not the App Store.** The App Store sandbox conflicts with watching any chosen folder, re-running the app as the PDF helper, and calling `pmset` and `sips`.
