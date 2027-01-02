@@ -20,21 +20,52 @@ pub fn should_skip_dir(path: &Path) -> bool {
     path.file_name().and_then(|n| n.to_str()).is_some_and(is_skipped_name)
 }
 
+/// Image extensions Vault indexes (by look, and by text through OCR).
+pub const IMAGE_EXTENSIONS: &[&str] = &["jpg", "jpeg", "png", "webp", "heic", "gif", "tif", "tiff", "bmp", "dng", "cr2", "nef"];
+const AUDIO_EXTENSIONS: &[&str] = &["mp3", "wav", "m4a", "aac", "flac", "ogg", "oga", "aif", "aiff"];
+const VIDEO_EXTENSIONS: [&str; 2] = ["mp4", "mov"];
+/// Plain-text documents, read as they are: notes, data and source code.
+pub const TEXT_EXTENSIONS: &[&str] = &[
+    // data and notes
+    "txt", "md", "csv", "tsv", "json", "jsonl", "log", "tex", "org", "yaml", "yml", "toml", "ini",
+    // code
+    "rs", "py", "js", "ts", "jsx", "tsx", "go", "java", "kt", "swift", "c", "h", "cpp", "hpp", "cs", "rb", "php",
+    "sh", "zsh", "sql", "css", "scss", "r", "lua", "dart",
+];
+pub const HTML_EXTENSIONS: [&str; 2] = ["html", "htm"];
+/// Office, e-book and iWork documents, read in extract.rs.
+const OFFICE_EXTENSIONS: [&str; 10] = ["docx", "doc", "rtf", "odt", "pptx", "xlsx", "epub", "pages", "key", "numbers"];
+/// Machine-written files that would bury real results.
+const GENERATED_FILES: [&str; 3] = ["package-lock.json", "yarn.lock", "pnpm-lock.yaml"];
+
 /// A file's priority and extension, or None if Vault doesn't index it.
 pub fn categorize_file(path: &Path) -> Option<(Priority, String)> {
+    let name = path.file_name()?.to_str()?;
     // Office writes "~$name.docx" lock files while a document is open; they aren't documents.
-    if path.file_name()?.to_str()?.starts_with("~$") {
+    if name.starts_with("~$") || GENERATED_FILES.contains(&name) || name.ends_with(".min.js") || name.ends_with(".min.css") {
         return None;
     }
     let extension = path.extension()?.to_str()?.to_lowercase();
     let priority = match extension.as_str() {
-        "pdf" | "txt" | "md" | "docx" => Priority::Document,
-        "jpg" | "jpeg" | "png" | "webp" | "heic" => Priority::Image,
-        "mp3" | "wav" | "m4a" | "aac" => Priority::Audio,
-        "mp4" | "mov" => Priority::Video,
+        e if e == "pdf" || OFFICE_EXTENSIONS.contains(&e) => Priority::Document,
+        e if TEXT_EXTENSIONS.contains(&e) || HTML_EXTENSIONS.contains(&e) => Priority::Document,
+        e if IMAGE_EXTENSIONS.contains(&e) => Priority::Image,
+        e if AUDIO_EXTENSIONS.contains(&e) => Priority::Audio,
+        e if VIDEO_EXTENSIONS.contains(&e) => Priority::Video,
         _ => return None,
     };
     Some((priority, extension))
+}
+
+/// The extensions in a sidebar category, for the search filter.
+pub fn extensions(category: &str) -> Option<Vec<&'static str>> {
+    Some(match category {
+        "documents" => [&["pdf"][..], &OFFICE_EXTENSIONS, TEXT_EXTENSIONS, &HTML_EXTENSIONS].concat(),
+        "images" => IMAGE_EXTENSIONS.to_vec(),
+        "audio" => AUDIO_EXTENSIONS.to_vec(),
+        "videos" => VIDEO_EXTENSIONS.to_vec(),
+        _ => return None,
+    })
 }
 
 /// Inside one of `roots`, with no hidden or skipped component below the root.
@@ -73,6 +104,34 @@ mod tests {
     fn office_lock_files_are_skipped() {
         assert!(categorize_file(Path::new("/a/~$CV.docx")).is_none());
         assert!(categorize_file(Path::new("/a/CV.docx")).is_some());
+    }
+
+    #[test]
+    fn text_formats_are_documents_and_generated_files_skipped() {
+        for f in ["/a/orders.csv", "/a/MAIN.RS", "/a/page.html"] {
+            assert_eq!(categorize_file(Path::new(f)).map(|(p, _)| p), Some(Priority::Document), "{f}");
+        }
+        assert!(categorize_file(Path::new("/a/package-lock.json")).is_none());
+        assert!(categorize_file(Path::new("/a/app.min.js")).is_none());
+        assert!(categorize_file(Path::new("/a/app.js")).is_some());
+        assert_eq!(categorize_file(Path::new("/a/IMG_0001.CR2")).map(|(p, _)| p), Some(Priority::Image));
+    }
+
+    #[test]
+    fn category_extensions_match_categorize_file() {
+        assert!(extensions("documents").unwrap().contains(&"py"));
+        assert!(extensions("nope").is_none());
+        for (category, priority) in [
+            ("documents", Priority::Document),
+            ("images", Priority::Image),
+            ("audio", Priority::Audio),
+            ("videos", Priority::Video),
+        ] {
+            for e in extensions(category).unwrap() {
+                let p = PathBuf::from(format!("/a/file.{e}"));
+                assert_eq!(categorize_file(&p).map(|(p, _)| p), Some(priority), "{e}");
+            }
+        }
     }
 
     #[test]

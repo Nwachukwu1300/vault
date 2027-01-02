@@ -1,0 +1,105 @@
+# query	expected file under files/	page or -	time as m:ss or -	kind
+Peyton Farquhar	texts/an_occurrence_at_owl_creek_bridge.txt	-	-	keyword
+Roderick Usher	texts/the_fall_of_the_house_of_usher.txt	-	-	keyword
+Cutty-sark	texts/tam_o_shanter.txt	-	-	keyword
+Lycius	texts/lamia.txt	-	-	keyword
+Mumbo-Jumbo	html/the_congo_and_other_poems.html	-	-	keyword
+Lenox Avenue	html/the_weary_blues.html	-	-	keyword
+Nahum Gardner	texts/the_colour_out_of_space.txt	-	-	keyword
+Kingsport Yule	texts/the_festival.txt	-	-	keyword
+each man kills the thing he loves	texts/the_ballad_of_reading_gaol.txt	-	-	keyword
+Crass Casualty	texts/wessex_poems_and_other_verses.txt	-	-	keyword
+Martuin Avdyeitch	texts/where_love_is_there_god_is_also.txt	-	-	keyword
+good fences make good neighbours	texts/north_of_boston.txt	-	-	keyword
+Stopping by Woods on a Snowy Evening	texts/new_hampshire_a_poem_with_notes_and_grace_notes.txt	-	-	keyword
+Clarissa Bond Street gloves	docs/mrs_dalloway_in_bond_street.docx	-	-	keyword
+Sainte-Terre saunterer	texts/walking.txt	-	-	keyword
+I wandered lonely as a cloud	texts/poems_in_two_volumes_volume_2.txt	-	-	keyword
+Hyperion Dan Simmons	notes/awesome_scifi.md	-	-	keyword
+Swedish krona	data/currency_codes.csv	-	-	keyword
+Ghost House	texts/a_boy_s_will.txt	-	-	keyword
+lovely as a tree	html/trees_and_other_poems.html	-	-	keyword
+a condemned man dreams he escaped the noose	texts/an_occurrence_at_owl_creek_bridge.txt	-	-	meaning
+a meteorite poisons a farm and drives the family mad	texts/the_colour_out_of_space.txt	-	-	meaning
+an old shoemaker hopes Christ will visit his shop	texts/where_love_is_there_god_is_also.txt	-	-	meaning
+a drunk farmer chased home by witches	texts/tam_o_shanter.txt	-	-	meaning
+a snake who turns into a beautiful woman	texts/lamia.txt	-	-	meaning
+an essay in praise of wandering on foot through forests	texts/walking.txt	-	-	meaning
+a prisoner hanged for killing the woman he loved	texts/the_ballad_of_reading_gaol.txt	-	-	meaning
+siblings in a decaying mansion and a sister buried alive	texts/the_fall_of_the_house_of_usher.txt	-	-	meaning
+Christmas feast at an old English squire's hall	texts/the_christmas_dinner_from_the_sketch_book.txt	-	-	meaning
+jazz and night life in Harlem	html/the_weary_blues.html	-	-	meaning
+soldiers choking in a poison gas attack	docs/poems_1034.docx	-	-	meaning
+a woman shopping in London on a June morning	docs/mrs_dalloway_in_bond_street.docx	-	-	meaning
+moral stories with talking animals	texts/the_fables_of_aesop_selected_told_anew_and_their.txt	-	-	meaning
+a ghostly stranger leads the narrator through old New York at night	texts/he.txt	-	-	meaning
+a secret midwinter ceremony beneath a New England town	texts/the_festival.txt	-	-	meaning
+a Salvation Army leader marching into paradise	html/general_william_booth_enters_into_heaven_and_oth.html	-	-	meaning
+a laundryman in San Francisco dreams of ancient China	html/the_chinese_nightingale_and_other_poems.html	-	-	meaning
+a big insect visits Chicago and falls in love with a dress	texts/the_woggle_bug_book.txt	-	-	meaning
+a humorous essay about timepieces that never keep the right hour	texts/clocks.txt	-	-	meaning
+thoughts on what we see while we are asleep	texts/dreams.txt	-	-	meaning
+a boy waits all his life for someone who resembles the profile on the mountainside	texts/the_great_stone_face_and_other_tales_of_the_whit.txt	-	-	meaning
+an old sailor remembers his dead shipmates	texts/john_marr_and_other_poems.txt	-	-	meaning
+poor peasants in a Russian village	texts/three_days_in_the_village_and_other_sketches_wri.txt	-	-	meaning
+poems about a baby turtle crawling out of its shell	texts/tortoises.txt	-	-	meaning
+a ballad of a girl who learns she is her nurse's daughter, not a lady	texts/lady_clare.txt	-	-	meaning
+a child's poems about his bed being a boat and playing with toy soldiers	texts/a_child_s_garden_of_verses.txt	-	-	meaning
+poems celebrating spring and the return of warm weather	texts/may_day_and_other_pieces.txt	-	-	meaning
+nonsense verse about a ghost haunting a house	texts/phantasmagoria_and_other_poems.txt	-	-	meaning
+a cheeky young man about town who makes witty remarks at society parties	texts/reginald.txt	-	-	meaning
+garden of verses	texts/a_child_s_garden_of_verses.txt	-	-	filename
+reading gaol	texts/the_ballad_of_reading_gaol.txt	-	-	filename
+second april	docs/second_april.docx	-	-	filename
+chamber music	docs/chamber_music.docx	-	-	filename
+awesome electron	notes/awesome_electron.md	-	-	filename
+glacier mass balance	data/glacier_mass_balance.csv	-	-	filename
+us employment since 1940	data/us_employment_since_1940.csv	-	-	filename
+house of usher	texts/the_fall_of_the_house_of_usher.txt	-	-	filename
+brent oil yearly	data/brent_oil_yearly.csv	-	-	filename
+sing song	html/sing_song.html	-	-	filename
+tortoises.txt	texts/tortoises.txt	-	-	filename
+whale leaping out of the sea	photos/IMG_4001.jpg	-	-	photo
+eagle sitting on a branch	photos/IMG_4003.jpg	-	-	photo
+astronaut working outside the space shuttle	photos/IMG_4005.jpg	-	-	photo
+glowing molten rock	photos/IMG_4007.jpg	-	-	photo
+ice breaking off into the water	photos/IMG_4008.jpg	-	-	photo
+twister touching the ground	photos/IMG_4010.jpg	-	-	photo
+butterfly feeding on a flower	photos/IMG_4014.jpg	-	-	photo
+turtle swimming underwater	photos/IMG_4015.jpg	-	-	photo
+fighter jet taking off from a ship	photos/IMG_4017.jpg	-	-	photo
+combine harvesting a grain field	photos/IMG_4019.jpg	-	-	photo
+yellow school bus	photos/IMG_4022.jpg	-	-	photo
+satellite view of a hurricane	photos/IMG_4024.jpg	-	-	photo
+the earth rising over the moon's horizon	photos/IMG_4025.jpg	-	-	photo
+people rafting down a canyon river	photos/IMG_4030.jpg	-	-	photo
+military band marching in a parade	photos/IMG_4034.jpg	-	-	photo
+old photo of schoolchildren reading at their desks	photos/IMG_4021.jpg	-	-	photo
+most critical Labor Day in American history	scans/scan_002.jpg	-	-	ocr
+Night Letter Cable Night Letter Ship Radiogram	scans/scan_002.jpg	-	-	ocr
+they lie in France where lilies bloom	scans/scan_003.jpg	-	-	ocr
+First National Bank of Kalispell	scans/scan_004.jpg	-	-	ocr
+Woolen Goods wanted by the Rebels at Hubbard's Wharf	scans/scan_005.jpg	-	-	ocr
+Mulligatawny hamburger steak with smothered onions	scans/scan_006.jpg	-	-	ocr
+aerial navigation flying machine patented 1869	scans/scan_011.jpg	-	-	ocr
+where to get your new ration book in Birmingham	scans/scan_012.jpg	-	-	ocr
+ospreys have tenacious nest site fidelity	pdfs/fs15302.pdf	3	-	page
+age of stair-step moss by counting the number of steps	pdfs/fs15402.pdf	3	-	page
+Lassen Peak exploded in a powerful eruption	pdfs/fs2014-3119.pdf	3	-	page
+7-day low flow on the Yellowstone River	pdfs/fs2015-3004.pdf	4	-	page
+2014 streamflow above normal in Montana and North Dakota	pdfs/fs2015-3026.pdf	5	-	page
+synchrotron analysis of arsenic in fly ash	pdfs/fs2015-3037.pdf	4	-	page
+artisanal tantalum mines in Africa producing at lower costs	pdfs/fs20153079.pdf	4	-	page
+juvenile snow geese grow more quickly	pdfs/fs20153062.pdf	2	-	page
+tourmaline gems from a pegmatite in Maine	pdfs/fs2014-3035.pdf	2	-	page
+lidar data reduce the need for topographic land surveys in Hawaii	pdfs/fs20143079.pdf	2	-	page
+elevation data reduce onsite data-collection costs in Delaware	pdfs/fs2015-3031.pdf	2	-	page
+a wheel that turns and turns, endless torment and perpetual motion	audio/spc250_donjuandedication_asm_64kb.mp3	-	8:17	timestamp
+fiery eyes burned into my bosom's core	audio/spc250_raven_je_64kb.mp3	-	4:50	timestamp
+never took more than a fortnight's holiday, in his office every morning at half past nine	audio/ssc100_02_various_64kb.mp3	-	7:27	timestamp
+a busy surgeon with a friendly smile sees the lieutenant's arm	audio/ssc100_07_various_64kb.mp3	-	8:46	timestamp
+the banker fears his debts are greater than his fortune	audio/ssc100_15_various_64kb.mp3	-	8:43	timestamp
+leaving five minutes before the time fixed to break the compact	audio/ssc100_15_various_64kb.mp3	-	16:07	timestamp
+plants switch genes on and off to cope in space	video/248_SpaceGardening~mobile.mp4	-	3:27	timestamp
+comet fragments left chemical compounds in Jupiter's atmosphere	video/299_ImpactsOfSL9~mobile.mp4	-	2:58	timestamp
+anniversary of the Voyager 2 flyby	video/302_EyeOnNeptune~mobile.mp4	-	1:23	timestamp

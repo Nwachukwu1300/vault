@@ -31,17 +31,24 @@ All under `~/Library/Application Support/com.vault.app/`:
 
 ## How a file is indexed
 
-`files.rs` decides what is indexed: by extension (documents `pdf txt md docx`, images `jpg jpeg png webp heic`, audio `mp3 wav m4a aac`, video `mp4 mov`), skipping hidden files, Office `~$` lock files and folders like `node_modules`. Chosen folders are resolved to real paths (`files::roots`) because macOS reports file events by real path.
+`files.rs` decides what is indexed: by extension (documents `pdf`, the office list `docx doc rtf odt pptx xlsx epub pages key numbers`, `html htm` and the plain-text list `TEXT_EXTENSIONS`: `txt md csv tsv json jsonl log tex org yaml yml toml ini` plus common code files, images `jpg jpeg png webp heic gif tif tiff bmp dng cr2 nef`, audio `mp3 wav m4a aac flac ogg oga aif aiff`, video `mp4 mov`), skipping hidden files, Office `~$` lock files, generated files (`package-lock.json`, `yarn.lock`, `pnpm-lock.yaml`, `*.min.js`, `*.min.css`) and folders like `node_modules`. `files::extensions` gives the extensions of a sidebar category, which the `search` command uses for its filter. Chosen folders are resolved to real paths (`files::roots`) because macOS reports file events by real path.
 
 The indexer (`indexer.rs`) works through a priority queue: documents first, then images, then audio and video, so the fast, common files become searchable first. For each file:
 
 1. **Extract** (`extract.rs`):
-   - PDF: one text segment per page. Parsed in a helper process (see below). Pages with no text layer are skipped; a PDF with no text at all is recorded as failed with "No text found (needs OCR)" (OCR isn't built yet).
-   - DOCX: text from `word/document.xml`. TXT and MD: read as text.
+   - PDF: one text segment per page. Parsed in a helper process (see below). Pages with no text layer (scans) are read with OCR (`ocr.rs`, Apple's Vision framework), also in a helper process, up to 300 pages per file. A PDF with no text even after OCR is recorded as failed with "No text found".
+   - DOCX: text from `word/document.xml`.
+   - DOC, RTF, ODT: `/usr/bin/textutil -convert txt -stdout` in a child process (`run_capped`, 60 s timeout, killed on drop). Over 10 MB of text fails.
+   - PPTX: one segment per slide, `page` = slide number, in the order of `ppt/presentation.xml` resolved through its `.rels` (`ordered_parts`). Speaker notes aren't read.
+   - XLSX: one segment per sheet, `page` = sheet number, starting `Sheet: <name>`, then a line per row with tab-separated cells (shared strings, inline strings, numbers, booleans; the values Excel saved, not formulas).
+   - EPUB: one segment per readable spine document (`META-INF/container.xml`, then the OPF spine), each through `html_text`, numbered as chapters.
+   - Pages, Keynote, Numbers: `QuickLook/Preview.pdf` through `pdf_pages` when present (iWork '09), otherwise `preview.jpg` through OCR as page 1. Zip parts are read through `zip_entry`, which refuses parts over 50 MB unpacked and stops a document past 200 MB unpacked in total. PPTX, XLSX and EPUB text stops at 10 MB (`check_text_budget`, and per cell in `sheet_rows`).
+   - Plain text (`TEXT_EXTENSIONS`): read as text (`read_text`). Files over 10 MB fail with "Text file too large to index", a NUL byte in the first 8 KB fails with "Not a text file", and a UTF-16 byte-order mark is decoded as UTF-16; anything else is lossy UTF-8.
+   - HTML: `read_text`, then `html_text` with a lenient `quick_xml` reader. Text in `script`, `style`, `noscript`, `template` and `svg` is dropped, block tags start a new line and HTML entities are resolved. On a parse error the text read so far is kept.
    - Audio and video: transcribed by Whisper into segments with start and end times (`transcription.rs`). Bounded to 2 hours and decoded in 30-second blocks so memory stays small.
-   - Images: no text; the image itself is embedded.
+   - Images: the image itself is embedded (chunk 0), and any text Vision OCR finds in it becomes normal text chunks after it, so words in screenshots and photos are searchable by keyword and meaning. Image OCR also runs in the helper process (`--ocr <path>`, 30 second timeout), since ImageIO decoding a crafted file carries the same risk as parsing a PDF.
 2. **Chunk** (`chunker.rs`): about 450 tokens per chunk (measured with the model's tokenizer), 15% overlap, split at paragraphs, then sentences, then words. A chunk never spans two PDF pages, so a hit always reports the right page. Transcript chunks keep the time of their first segment.
-3. **Embed** (`embedding.rs`): documents as `title: {file name} | text: {chunk}`, queries as `task: search result | query: {q}`, images through the vision encoder with a 140-token budget. HEIC is converted with macOS `sips` first.
+3. **Embed** (`embedding.rs`): documents as `title: {file name} | text: {chunk}`, queries as `task: search result | query: {q}`, images through the vision encoder with a 140-token budget. HEIC, GIF, TIFF, BMP and camera RAW are converted to JPEG with macOS `sips` first (`SIPS_EXTENSIONS`).
 4. **Store** (`database.rs`): the file's old chunks are deleted, the new chunks written in one batch, then the `files` row is upserted.
 
 After a run (and at each category boundary, so documents are searchable before media finishes) `finish_batch` compacts the tables and rebuilds the full-text indexes. Only one `finish_batch` runs at a time.
@@ -70,7 +77,7 @@ PDFs come from anywhere and a crafted one can make a parser loop, overflow its s
 | Column | Meaning |
 |---|---|
 | `chunk_id`, `file_id`, `file_path`, `chunk_index` | which file and which piece |
-| `text` | the chunk text (empty for an image) |
+| `text` | the chunk text (empty for an image's picture chunk) |
 | `page` | PDF page, 1-based |
 | `start_ms`, `end_ms` | position in audio or video |
 | `vector` | 768 floats |
@@ -87,6 +94,8 @@ Full-text indexes cover `chunks.text` and `files.file_name`. A vector (ANN) inde
 
 The three ranked lists are merged with Reciprocal Rank Fusion (each list adds `1 / (60 + rank)` to a file's score), one result per file. An exact filename match (with or without extension, ignoring case) always ranks first. Each result carries the best chunk's snippet with matching words in `<mark>` (HTML-escaped, rendered as React text), plus its page or timestamp, and `match_kind` says which lists found it (for example `keyword+semantic`). Results can be filtered by file type (the sidebar categories).
 
+**Version stacks** (`versions.rs`): after fusion, the candidates are grouped. Identical `content_hash` always stacks. Otherwise two files stack when their `name_key` matches (lowercase stem with v2, final, draft, copy, `(1)` and the like stripped), their folders are at most two steps apart, and their contents agree (cosine of summed chunk vectors ≥ 0.90 or word Jaccard ≥ 0.5, from `database::chunk_contents`). The user's splits and merges (`version_links` in the config, written by the `link_versions` command) override both. Each stack is led by its newest file, takes the place of its best-ranked member, and carries the rest in `versions` (`same_content` marks exact duplicates). `limit` counts stacks.
+
 On a 10,000-file index (80,000 chunks, flat vector scan) search takes 151 to 164 ms median in a release build, against a 300 ms target.
 
 ## Staying in sync
@@ -101,4 +110,4 @@ On a 10,000-file index (80,000 chunks, flat vector scan) search takes 151 to 164
 
 ## Frontend
 
-`src/App.tsx` switches between onboarding, model download, estimate and the main view. The main view has a sidebar of categories (`Sidebar.tsx`), a debounced search bar (`SearchBar.tsx`), results with snippets and page or time badges (`SearchResults.tsx`), a preview panel with Open and Reveal in Finder (`PreviewPanel.tsx`), and an indexing status in the header. Progress arrives as Tauri events from the indexer.
+`src/App.tsx` switches between onboarding, model download, estimate and the main view. The main view has a sidebar of categories (`Sidebar.tsx`), a debounced search bar (`SearchBar.tsx`), results with snippets, page or time badges and expandable version stacks (`SearchResults.tsx`), a preview panel with Open, Reveal in Finder and the split and merge controls (`PreviewPanel.tsx`), and an indexing status in the header. Progress arrives as Tauri events from the indexer.

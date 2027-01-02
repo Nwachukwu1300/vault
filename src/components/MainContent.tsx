@@ -3,7 +3,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { FileCategory } from "../App";
 import { SearchResult } from "../types";
 import SearchBar from "./SearchBar";
-import SearchResults, { CATEGORY_TYPES } from "./SearchResults";
+import SearchResults, { ResultRow } from "./SearchResults";
 import PreviewPanel from "./PreviewPanel";
 import StatusIndicator from "./StatusIndicator";
 import SettingsMenu from "./SettingsMenu";
@@ -33,6 +33,10 @@ function MainContent({
   const [query, setQuery] = useState("");
   const [results, setResults] = useState<SearchResult[]>([]);
   const [selected, setSelected] = useState(-1);
+  // Leads (by path) whose version stacks are open.
+  const [expanded, setExpanded] = useState<Set<string>>(new Set());
+  // Bumped to search again after the user splits or merges a stack.
+  const [refresh, setRefresh] = useState(0);
   const [searching, setSearching] = useState(false);
   const [error, setError] = useState<string | null>(null);
   // Open/reveal failures: shown above the results without hiding them.
@@ -57,11 +61,12 @@ function MainContent({
     const timer = setTimeout(async () => {
       setSearching(true);
       try {
-        const fileTypes = activeCategory === "all" ? null : CATEGORY_TYPES[activeCategory];
-        const found = await invoke<SearchResult[]>("search", { query: q, fileTypes, limit: 30 });
+        const category = activeCategory === "all" ? null : activeCategory;
+        const found = await invoke<SearchResult[]>("search", { query: q, category, limit: 30 });
         // invoke can't be cancelled; a newer request supersedes this one.
         if (id !== latestRequest.current) return;
         setResults(found);
+        setExpanded(new Set());
         setResultsFor(q);
         setSelected(found.length > 0 ? 0 : -1);
         setError(null);
@@ -73,7 +78,7 @@ function MainContent({
       }
     }, DEBOUNCE_MS);
     return () => clearTimeout(timer);
-  }, [query, activeCategory]);
+  }, [query, activeCategory, refresh]);
 
   const run = async (command: "open_file" | "reveal_in_finder", r: SearchResult) => {
     setActionError(null);
@@ -84,19 +89,42 @@ function MainContent({
     }
   };
 
+  const link = async (path: string, others: string[], together: boolean) => {
+    setActionError(null);
+    try {
+      await invoke("link_versions", { path, others, together });
+      setRefresh((n) => n + 1);
+    } catch (e) {
+      setActionError(String(e));
+    }
+  };
+
+  const rows: ResultRow[] = results.flatMap((r) => [
+    { result: r, lead: r },
+    ...(expanded.has(r.file_path) ? r.versions.map((v) => ({ result: v, lead: r })) : []),
+  ]);
+
+  const toggle = (lead: SearchResult) => {
+    const next = new Set(expanded);
+    if (!next.delete(lead.file_path)) next.add(lead.file_path);
+    setExpanded(next);
+    // Rows above the lead don't change, so its index stays valid.
+    setSelected(rows.findIndex((row) => row.result === lead));
+  };
+
   // Read the latest state from the keydown handler without re-subscribing.
-  const keyState = useRef({ results, selected });
-  keyState.current = { results, selected };
+  const keyState = useRef({ rows, selected });
+  keyState.current = { rows, selected };
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      const { results, selected } = keyState.current;
-      const current = results[selected];
+      const { rows, selected } = keyState.current;
+      const current = rows[selected]?.result;
       if (e.key === "ArrowDown" || e.key === "ArrowUp") {
-        if (results.length === 0) return;
+        if (rows.length === 0) return;
         e.preventDefault();
         const step = e.key === "ArrowDown" ? 1 : -1;
-        setSelected(Math.min(results.length - 1, Math.max(0, selected + step)));
+        setSelected(Math.min(rows.length - 1, Math.max(0, selected + step)));
       } else if (e.key === "Enter" && current && !(e.target instanceof HTMLButtonElement)) {
         e.preventDefault();
         run(e.metaKey ? "reveal_in_finder" : "open_file", current);
@@ -110,7 +138,9 @@ function MainContent({
   }, []);
 
   const q = query.trim();
-  const current = results[selected];
+  const currentRow = rows[selected];
+  const current = currentRow?.result;
+  const stack = currentRow ? [currentRow.lead, ...currentRow.lead.versions] : [];
   let message: string | null = null;
   if (error) message = error;
   else if (!q) message = indexingComplete || isIndexing ? "Start typing to search your files." : "Your files aren't indexed yet.";
@@ -154,10 +184,12 @@ function MainContent({
           ) : (
             <div className="max-w-3xl mx-auto">
               <SearchResults
-                results={results}
+                rows={rows}
+                expanded={expanded}
                 selected={selected}
                 onSelect={setSelected}
                 onOpen={(r) => run("open_file", r)}
+                onToggle={toggle}
               />
             </div>
           )}
@@ -165,8 +197,11 @@ function MainContent({
         {current && !message && (
           <PreviewPanel
             result={current}
+            stackmates={stack.length > 1 ? stack.filter((s) => s !== current) : []}
+            candidates={results.filter((r) => r !== currentRow.lead)}
             onOpen={() => run("open_file", current)}
             onReveal={() => run("reveal_in_finder", current)}
+            onLink={(others, together) => link(current.file_path, others, together)}
           />
         )}
       </div>

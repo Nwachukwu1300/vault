@@ -5,16 +5,19 @@ mod extract;
 mod files;
 mod indexer;
 mod models;
+mod ocr;
 mod power;
 mod search;
 #[cfg(test)]
 mod test_pdf;
 mod transcription;
+mod versions;
 mod watcher;
 
 use database::{get_database_path, VectorDatabase};
 use embedding::Embedder;
 pub use extract::{pdf_helper_main, PDF_HELPER_ARG};
+pub use ocr::{ocr_helper_main, OCR_HELPER_ARG};
 use indexer::{Indexer, IndexingProgress, Priority};
 use serde::{Deserialize, Serialize};
 use std::fs;
@@ -25,7 +28,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use tokio::sync::{OnceCell, RwLock};
 
 /// Bump whenever the on-disk index layout changes; older indexes are wiped and rebuilt.
-const SCHEMA_VERSION: u32 = 3;
+const SCHEMA_VERSION: u32 = 5;
 
 #[derive(Debug, Serialize, Deserialize, Clone)]
 pub struct AppConfig {
@@ -36,6 +39,9 @@ pub struct AppConfig {
     pub schema_version: u32,
     #[serde(default = "default_true")]
     pub pause_on_battery: bool,
+    /// Version stacks the user split or merged by hand.
+    #[serde(default)]
+    pub version_links: Vec<versions::VersionLink>,
 }
 
 fn default_true() -> bool {
@@ -94,6 +100,7 @@ impl Default for AppConfig {
             onboarding_complete: false,
             schema_version: SCHEMA_VERSION,
             pause_on_battery: true,
+            version_links: Vec::new(),
         }
     }
 }
@@ -332,13 +339,27 @@ async fn scan_folders(folders: Vec<String>) -> Result<ScanResult, String> {
 #[tauri::command]
 async fn search(
     query: String,
-    file_types: Option<Vec<String>>,
+    category: Option<String>,
     limit: Option<usize>,
     state: tauri::State<'_, AppState>,
 ) -> Result<Vec<search::SearchResult>, String> {
+    let file_types: Option<Vec<String>> = match category {
+        Some(c) => Some(files::extensions(&c).ok_or_else(|| format!("Unknown category: {c}"))?.into_iter().map(String::from).collect()),
+        None => None,
+    };
     let db = state.database.read().await.clone().ok_or("Database not initialized")?;
     let embedder = state.embedder().await?;
-    search::search(&db, embedder, &query, file_types.as_deref(), limit.unwrap_or(30).min(200)).await
+    let links = load_config().await?.map(|c| c.version_links).unwrap_or_default();
+    search::search(&db, embedder, &query, file_types.as_deref(), &links, limit.unwrap_or(30).min(200)).await
+}
+
+/// Take `path` out of the version stack it shares with `others`
+/// (`together: false`), or stack it with them (`true`).
+#[tauri::command]
+async fn link_versions(path: String, others: Vec<String>, together: bool) -> Result<(), String> {
+    let mut config = load_config().await?.unwrap_or_default();
+    versions::set_links(&mut config.version_links, &path, &others, together);
+    write_config(&config)
 }
 
 /// Only paths Vault has indexed may be opened, so the frontend can't be
@@ -396,20 +417,34 @@ fn cancel_model_download(state: tauri::State<'_, AppState>) {
 async fn init_database(state: tauri::State<'_, AppState>) -> Result<(), String> {
     let db_path = get_database_path();
 
-    // An index built with an older schema can't be read; wipe it so the
+    // An index built before schema 3 can't be read; wipe it so the
     // frontend sees 0 indexed files and offers a rebuild via the estimate screen.
-    if let Some(mut config) = load_config().await? {
+    let mut upgrade_from = None;
+    if let Some(config) = load_config().await? {
         if config.schema_version < SCHEMA_VERSION {
-            if db_path.exists() {
+            if config.schema_version < 3 && db_path.exists() {
                 fs::remove_dir_all(&db_path)
                     .map_err(|e| format!("Failed to clear old index: {}", e))?;
             }
-            config.schema_version = SCHEMA_VERSION;
-            write_config(&config)?;
+            upgrade_from = Some(config);
         }
     }
 
     let db = VectorDatabase::open(db_path).await?;
+    if let Some(mut config) = upgrade_from {
+        // Schema 4 added OCR: only images and PDFs have new text to find.
+        if config.schema_version == 3 {
+            let mut types = files::IMAGE_EXTENSIONS.to_vec();
+            types.push("pdf");
+            db.force_reindex(&types, false).await?;
+        }
+        // Schema 5 added the afconvert fallback: retry media that failed (ALAC and the like).
+        if config.schema_version >= 3 {
+            db.force_reindex(&["aac", "m4a", "mp4", "mov"], true).await?;
+        }
+        config.schema_version = SCHEMA_VERSION;
+        write_config(&config)?;
+    }
     *state.database.write().await = Some(Arc::new(db));
     Ok(())
 }
@@ -557,6 +592,7 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             search,
+            link_versions,
             open_file,
             reveal_in_finder,
             get_model_status,
@@ -594,5 +630,6 @@ mod tests {
         assert!(old.schema_version < SCHEMA_VERSION);
         // Configs from before the setting existed pause on battery.
         assert!(old.pause_on_battery);
+        assert!(old.version_links.is_empty());
     }
 }

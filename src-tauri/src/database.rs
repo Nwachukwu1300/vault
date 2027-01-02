@@ -84,6 +84,7 @@ pub struct FileInfo {
     pub file_type: String,
     pub size_bytes: i64,
     pub last_modified: i64,
+    pub content_hash: String,
 }
 
 /// Filter for `path` itself and anything inside it as a folder.
@@ -106,7 +107,8 @@ fn like_escape(s: &str) -> String {
         .collect()
 }
 
-const FILE_INFO_COLUMNS: [&str; 6] = ["file_id", "file_path", "file_name", "file_type", "size_bytes", "last_modified"];
+const FILE_INFO_COLUMNS: [&str; 7] =
+    ["file_id", "file_path", "file_name", "file_type", "size_bytes", "last_modified", "content_hash"];
 const CHUNK_HIT_COLUMNS: [&str; 5] = ["file_id", "chunk_index", "text", "page", "start_ms"];
 
 /// What the indexer needs to decide whether a file must be redone.
@@ -253,6 +255,27 @@ impl VectorDatabase {
         Ok(())
     }
 
+    /// Mark every file with one of these extensions (only failed ones if
+    /// `failed_only`) as out of date, so the next catch-up re-indexes it.
+    /// Its old chunks stay searchable until then.
+    pub async fn force_reindex(&self, extensions: &[&str], failed_only: bool) -> Result<(), String> {
+        let list = extensions.iter().map(|e| sql_str(e)).collect::<Vec<_>>().join(", ");
+        let mut filter = format!("file_type IN ({list})");
+        if failed_only {
+            filter.push_str(&format!(" AND status = {}", sql_str(STATUS_FAILED)));
+        }
+        self.files
+            .update()
+            .only_if(filter)
+            // An empty hash also skips the "same bytes, just touch it" shortcut.
+            .column("content_hash", "''")
+            .column("last_modified", "arrow_cast(0, 'Timestamp(Millisecond, None)')")
+            .execute()
+            .await
+            .map_err(err("Failed to mark files for re-indexing"))?;
+        Ok(())
+    }
+
     /// Every stored file at or under `path` (a file or a folder), as
     /// path -> last_modified. With no path, every stored file.
     pub async fn files_under(&self, path: Option<&str>) -> Result<HashMap<String, i64>, String> {
@@ -382,6 +405,37 @@ impl VectorDatabase {
         file_infos(&batches)
     }
 
+    /// Every chunk's text and vector for these files, as (file_id, text, vector).
+    pub async fn chunk_contents(&self, ids: &[String]) -> Result<Vec<(String, String, Vec<f32>)>, String> {
+        if ids.is_empty() {
+            return Ok(Vec::new());
+        }
+        let list = ids.iter().map(|i| sql_str(i)).collect::<Vec<_>>().join(", ");
+        let batches = collect(
+            self.chunks
+                .query()
+                .only_if(format!("file_id IN ({list})"))
+                .select(Select::columns(&["file_id", "text", "vector"])),
+        )
+        .await?;
+        let mut out = Vec::new();
+        for b in &batches {
+            let (id, text) = (str_col(b, "file_id")?, str_col(b, "text")?);
+            let vectors = col::<FixedSizeListArray>(b, "vector")?;
+            let values = vectors
+                .values()
+                .as_any()
+                .downcast_ref::<Float32Array>()
+                .ok_or("Column vector has the wrong type")?;
+            for i in 0..b.num_rows() {
+                let start = vectors.value_offset(i) as usize;
+                let vector = values.values()[start..start + VECTOR_DIMENSION].to_vec();
+                out.push((id.value(i).to_string(), text.value(i).to_string(), vector));
+            }
+        }
+        Ok(out)
+    }
+
     /// After an indexing run: merge the many small writes into larger
     /// fragments, then rebuild the full-text indexes over the new rows.
     pub async fn finish_batch(&self) -> Result<(), String> {
@@ -417,6 +471,30 @@ impl VectorDatabase {
         Ok(())
     }
 
+    /// Eval: every chunk as (file_path, page, start_ms, end_ms, text), in file order.
+    #[cfg(test)]
+    pub async fn all_chunks(&self) -> Result<Vec<(String, Option<u32>, Option<i64>, Option<i64>, String)>, String> {
+        let query = self.chunks.query().select(Select::columns(&["file_path", "chunk_index", "page", "start_ms", "end_ms", "text"]));
+        let mut out = Vec::new();
+        for b in collect(query).await? {
+            let (path, text) = (str_col(&b, "file_path")?, str_col(&b, "text")?);
+            let index = col::<UInt32Array>(&b, "chunk_index")?;
+            let page = col::<UInt32Array>(&b, "page")?;
+            let (start, end) = (col::<Int64Array>(&b, "start_ms")?, col::<Int64Array>(&b, "end_ms")?);
+            for i in 0..b.num_rows() {
+                out.push((
+                    (path.value(i).to_string(), index.value(i)),
+                    page.is_valid(i).then(|| page.value(i)),
+                    start.is_valid(i).then(|| start.value(i)),
+                    end.is_valid(i).then(|| end.value(i)),
+                    text.value(i).to_string(),
+                ));
+            }
+        }
+        out.sort_by(|a, b| a.0.cmp(&b.0));
+        Ok(out.into_iter().map(|((path, _), page, start, end, text)| (path, page, start, end, text)).collect())
+    }
+
     /// Test setup: many new files in two writes instead of several per file.
     #[cfg(test)]
     pub async fn bulk_insert(&self, files: &[(FileRow, Vec<ChunkRow>)]) -> Result<(), String> {
@@ -447,6 +525,7 @@ fn file_infos(batches: &[RecordBatch]) -> Result<Vec<FileInfo>, String> {
     for b in batches {
         let (id, path, name, ty) =
             (str_col(b, "file_id")?, str_col(b, "file_path")?, str_col(b, "file_name")?, str_col(b, "file_type")?);
+        let hash = str_col(b, "content_hash")?;
         let size = col::<Int64Array>(b, "size_bytes")?;
         let mtime = col::<TimestampMillisecondArray>(b, "last_modified")?;
         for i in 0..b.num_rows() {
@@ -457,6 +536,7 @@ fn file_infos(batches: &[RecordBatch]) -> Result<Vec<FileInfo>, String> {
                 file_type: ty.value(i).into(),
                 size_bytes: size.value(i),
                 last_modified: mtime.value(i),
+                content_hash: hash.value(i).into(),
             });
         }
     }
@@ -624,6 +704,31 @@ mod tests {
         assert_eq!(db.count().await.unwrap(), 0);
         assert!(!db.exists("/scan.pdf").await.unwrap());
         assert_eq!(db.get_file("/scan.pdf").await.unwrap().unwrap().status, STATUS_FAILED);
+    }
+
+    #[tokio::test]
+    async fn force_reindex_marks_only_listed_types() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = VectorDatabase::open(dir.path().join("db")).await.unwrap();
+        for (path, ext) in [("/a/scan.pdf", "pdf"), ("/a/photo.jpg", "jpg"), ("/a/notes.md", "md")] {
+            let mut row = file_row(path, 100, "h");
+            row.file_type = ext.into();
+            db.replace_file(&row, &[chunk_row(0, "kept")]).await.unwrap();
+        }
+        for (path, status) in [("/a/he_aac.m4a", STATUS_FAILED), ("/a/memo.m4a", STATUS_INDEXED)] {
+            let mut row = file_row(path, 100, "h");
+            (row.file_type, row.status) = ("m4a".into(), status.into());
+            db.replace_file(&row, &[chunk_row(0, "kept")]).await.unwrap();
+        }
+        db.force_reindex(&["pdf", "jpg"], false).await.unwrap();
+        db.force_reindex(&["m4a"], true).await.unwrap();
+        let mtimes = db.files_under(None).await.unwrap();
+        assert_eq!((mtimes["/a/scan.pdf"], mtimes["/a/photo.jpg"], mtimes["/a/notes.md"]), (0, 0, 100));
+        assert_eq!((mtimes["/a/he_aac.m4a"], mtimes["/a/memo.m4a"]), (0, 100));
+        assert_eq!(db.get_file("/a/scan.pdf").await.unwrap().unwrap().content_hash, "");
+        assert_eq!(db.get_file("/a/notes.md").await.unwrap().unwrap().content_hash, "h");
+        // Old chunks stay searchable until each file is redone.
+        assert_eq!(db.count_chunks().await.unwrap(), 5);
     }
 
     #[tokio::test]

@@ -3,6 +3,7 @@
 
 use crate::database::{ChunkHit, FileInfo, VectorDatabase};
 use crate::embedding::Embedder;
+use crate::versions::{self, VersionLink};
 use serde::Serialize;
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -27,6 +28,10 @@ pub struct SearchResult {
     pub snippet: String,
     pub page: Option<u32>,
     pub start_ms: Option<i64>,
+    /// Other versions and copies of this file, newest first.
+    pub versions: Vec<SearchResult>,
+    /// A version with the same bytes as the file it is listed under.
+    pub same_content: bool,
 }
 
 #[derive(Debug, Default)]
@@ -44,6 +49,7 @@ pub async fn search(
     embedder: Arc<Embedder>,
     query: &str,
     file_types: Option<&[String]>,
+    links: &[VersionLink],
     limit: usize,
 ) -> Result<Vec<SearchResult>, String> {
     let query = query.trim();
@@ -68,12 +74,39 @@ pub async fn search(
     let infos: HashMap<String, FileInfo> =
         db.files_by_id(&ids).await?.into_iter().map(|f| (f.file_id.clone(), f)).collect();
 
-    Ok(fused
+    let (files, mut fused): (Vec<FileInfo>, Vec<Option<Fused>>) = fused
         .into_iter()
-        .filter_map(|(id, f)| infos.get(&id).map(|info| (info.clone(), f)))
+        .filter_map(|(id, f)| infos.get(&id).map(|info| (info.clone(), Some(f))))
         .filter(|(info, _)| file_types.is_none_or(|t| t.iter().any(|t| t.eq_ignore_ascii_case(&info.file_type))))
+        .unzip();
+
+    // Versions of one document share words and meaning, so they are almost
+    // always among the candidates. shortcut: a version that doesn't match the
+    // query isn't stacked; store a name key per file if that matters.
+    let pairs = versions::name_pairs(&files);
+    let mut ids: Vec<String> = pairs.iter().flat_map(|&(a, b)| [files[a].file_id.clone(), files[b].file_id.clone()]).collect();
+    ids.sort();
+    ids.dedup();
+    let contents = versions::contents(db.chunk_contents(&ids).await?);
+    let stacks = versions::stacks(&files, &pairs, &contents, links);
+
+    let mut result = |i: usize| fused[i].take().map(|f| to_result(files[i].clone(), f, query));
+    Ok(stacks
+        .into_iter()
         .take(limit)
-        .map(|(info, f)| to_result(info, f, query))
+        .filter_map(|stack| {
+            let mut lead = result(stack[0])?;
+            let hash = &files[stack[0]].content_hash;
+            lead.versions = stack[1..]
+                .iter()
+                .filter_map(|&i| {
+                    let mut r = result(i)?;
+                    r.same_content = !hash.is_empty() && files[i].content_hash == *hash;
+                    Some(r)
+                })
+                .collect();
+            Some(lead)
+        })
         .collect())
 }
 
@@ -157,6 +190,8 @@ fn to_result(info: FileInfo, f: Fused, query: &str) -> SearchResult {
         snippet,
         page,
         start_ms,
+        versions: Vec::new(),
+        same_content: false,
     }
 }
 
@@ -249,6 +284,7 @@ mod tests {
             file_type: "md".into(),
             size_bytes: 1,
             last_modified: 1,
+            content_hash: id.into(),
         }
     }
 
@@ -326,7 +362,7 @@ mod tests {
 
     async fn print_search(db: Arc<VectorDatabase>, embedder: Arc<Embedder>, q: &str) -> Vec<SearchResult> {
         let start = std::time::Instant::now();
-        let r = search(&db, embedder, q, None, 10).await.unwrap();
+        let r = search(&db, embedder, q, None, &[], 10).await.unwrap();
         println!("{q:?} ({:?}):", start.elapsed());
         for x in &r {
             println!(
@@ -355,10 +391,26 @@ mod tests {
                 std::fs::copy(&path, folder.join(name)).unwrap();
             }
         }
+        // Version stacks: an older edit nearby, and the same bytes under another name.
+        let bike = std::fs::read_to_string(folder.join("bike_repair.md")).unwrap();
+        let older = folder.join("old/bike_repair_v1.md");
+        let copy = folder.join("archive/2023/notes_bike.md");
+        for (path, text, secs) in [(&older, bike.replace("80 psi", "85 psi"), 1_600_000_000), (&copy, bike.clone(), 1_500_000_000)] {
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, text).unwrap();
+            let time = std::time::UNIX_EPOCH + std::time::Duration::from_secs(secs);
+            std::fs::File::options().write(true).open(path).unwrap().set_modified(time).unwrap();
+        }
         let (db, embedder) = index_folder(&folder, &dir.path().join("db")).await;
         let run = |q: &'static str| print_search(db.clone(), embedder.clone(), q);
+        // A file counts if its stack is in the top 3 (voice_memo.m4a and .ogg stack).
         let top3 = |r: &[SearchResult], name: &str| -> SearchResult {
-            r.iter().take(3).find(|x| x.file_name == name).unwrap_or_else(|| panic!("{name} not in top 3")).clone()
+            r.iter()
+                .take(3)
+                .flat_map(|x| std::iter::once(x).chain(&x.versions))
+                .find(|x| x.file_name == name)
+                .unwrap_or_else(|| panic!("{name} not in top 3"))
+                .clone()
         };
 
         let r = run("garden_plan.docx").await;
@@ -367,6 +419,8 @@ mod tests {
 
         let hit = top3(&run("derailleur").await, "bike_repair.md");
         assert!(hit.snippet.contains("<mark>derailleur</mark>"), "{}", hit.snippet);
+        let stacked: Vec<(&str, bool)> = hit.versions.iter().map(|v| (v.file_name.as_str(), v.same_content)).collect();
+        assert_eq!(stacked, [("bike_repair_v1.md", false), ("notes_bike.md", true)]);
 
         // No shared words: the photo has no text, so only its meaning matches.
         top3(&run("team dinner").await, "IMG_4821.jpg");
@@ -378,6 +432,127 @@ mod tests {
         assert!(hit.start_ms.is_some());
         let hit = top3(&run("glaze the blue vases").await, "pottery_clip.mp4");
         assert!(hit.start_ms.is_some());
+
+        // OCR: words that exist only as pixels.
+        let hit = top3(&run("saffron delivery van").await, "screenshot_0914.png");
+        assert!(hit.snippet.contains("<mark>saffron</mark>"), "{}", hit.snippet);
+        let hit = top3(&run("brass telescope").await, "scanned_letter.pdf");
+        assert_eq!(hit.page, Some(2));
+
+        // Plain text formats: html body text (not its script) and a csv row.
+        let hit = top3(&run("Knead the dough").await, "cardamom_buns.html");
+        assert!(hit.snippet.contains("<mark>Knead</mark>"), "{}", hit.snippet);
+        // Semantic search always returns neighbours, so only a keyword hit would be wrong.
+        let r = run("zephyrmarmot").await;
+        assert!(!r.iter().any(|x| x.file_name == "cardamom_buns.html" && x.match_kind.contains("keyword")));
+        let hit = top3(&run("Fennel & Thyme ceramic mugs").await, "orders.csv");
+        assert!(hit.snippet.contains("<mark>ceramic</mark>"), "{}", hit.snippet);
+    }
+
+    /// Roadmap item 6: about 200 public files (fetched by tests/eval/fetch.sh)
+    /// and the queries in tests/eval/queries.tsv. Prints Recall@1, Recall@5,
+    /// MRR and median latency as Markdown for the README. A hit must be the
+    /// right file, on the right page and at the right moment when the query
+    /// names them. The index is kept in files/.index, so re-runs only search.
+    /// Set VAULT_EVAL_DUMP=<path> to write every chunk out for writing queries.
+    /// Run with `cargo test --release --lib eval_search_quality -- --ignored --nocapture`.
+    #[tokio::test]
+    #[ignore]
+    async fn eval_search_quality() {
+        let eval = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../tests/eval");
+        let files = eval.join("files");
+        assert!(files.join("texts").is_dir(), "run tests/eval/fetch.sh first");
+
+        // Like index_folder, but a public file that fails is reported, not fatal.
+        let db = Arc::new(VectorDatabase::open(files.join(".index")).await.unwrap());
+        let embedder = Arc::new(Embedder::load(&crate::models::models_dir()).unwrap());
+        let mut indexer = crate::indexer::Indexer::new(db.clone(), embedder.clone());
+        indexer.reconcile(&[files.to_string_lossy().into_owned()]).await.unwrap();
+        let started = std::time::Instant::now();
+        let mut rx = indexer.start();
+        let mut errors = std::collections::BTreeSet::new();
+        while let Some(p) = rx.recv().await {
+            errors.extend(p.last_error);
+            if !p.is_indexing {
+                break;
+            }
+        }
+        println!("Indexed {} files in {:?}. Errors: {errors:#?}", db.count().await.unwrap(), started.elapsed());
+
+        let chunks = db.all_chunks().await.unwrap();
+        if let Ok(path) = std::env::var("VAULT_EVAL_DUMP") {
+            let out: String = chunks
+                .iter()
+                .map(|(file, page, start, end, text)| format!("=== {file} p{page:?} t{start:?}-{end:?}\n{text}\n"))
+                .collect();
+            std::fs::write(path, out).unwrap();
+        }
+
+        search(&db, embedder.clone(), "warm up", None, &[], 10).await.unwrap();
+        let mut rows: Vec<(String, Option<usize>, std::time::Duration)> = Vec::new();
+        let mut misses = Vec::new();
+        let queries = std::fs::read_to_string(eval.join("queries.tsv")).unwrap();
+        for line in queries.lines().filter(|l| !l.is_empty() && !l.starts_with('#')) {
+            let [q, expected, page, at, kind] = line.split('\t').collect::<Vec<_>>()[..] else {
+                panic!("not 5 columns: {line}")
+            };
+            assert!(files.join(expected).is_file(), "{expected} is not in tests/eval/files");
+            let page: Option<u32> = (page != "-").then(|| page.parse().unwrap());
+            let at: Option<i64> = (at != "-").then(|| {
+                let (m, s) = at.split_once(':').unwrap();
+                (m.parse::<i64>().unwrap() * 60 + s.parse::<i64>().unwrap()) * 1000
+            });
+            let start = std::time::Instant::now();
+            let r = search(&db, embedder.clone(), q, None, &[], 10).await.unwrap();
+            let took = start.elapsed();
+            let hit = |x: &SearchResult| {
+                x.file_path.ends_with(&format!("/{expected}"))
+                    && page.is_none_or(|p| x.page == Some(p))
+                    && at.is_none_or(|t| {
+                        chunks.iter().any(|(file, _, s, e, _)| {
+                            *file == x.file_path && *s == x.start_ms && s.is_some_and(|s| s <= t) && e.is_some_and(|e| t <= e)
+                        })
+                    })
+            };
+            // A file inside a version stack counts at the stack's rank.
+            let rank = r.iter().position(|x| std::iter::once(x).chain(&x.versions).any(hit)).map(|i| i + 1);
+            if rank != Some(1) {
+                let top = r.first().map_or(String::new(), |x| format!("{} p{:?} t{:?}", x.file_name, x.page, x.start_ms));
+                misses.push(format!("| {kind} | {q} | {expected} | {} | {top} |", rank.map_or("-".into(), |r| r.to_string())));
+            }
+            rows.push((kind.to_string(), rank, took));
+        }
+        if rows.is_empty() {
+            return;
+        }
+
+        let report = |name: &str, rows: Vec<&(String, Option<usize>, std::time::Duration)>| {
+            let n = rows.len() as f32;
+            let recall = |k: usize| rows.iter().filter(|r| r.1.is_some_and(|x| x <= k)).count() as f32 / n;
+            let mrr = rows.iter().map(|r| r.1.map_or(0.0, |x| 1.0 / x as f32)).sum::<f32>() / n;
+            let mut times: Vec<_> = rows.iter().map(|r| r.2).collect();
+            times.sort();
+            println!(
+                "| {name} | {} | {:.2} | {:.2} | {:.2} | {} ms |",
+                rows.len(),
+                recall(1),
+                recall(5),
+                mrr,
+                times[times.len() / 2].as_millis()
+            );
+        };
+        println!("\n| Queries | Count | Recall@1 | Recall@5 | MRR | Median latency |\n|---|---|---|---|---|---|");
+        let mut kinds: Vec<&str> = rows.iter().map(|r| r.0.as_str()).collect();
+        kinds.sort();
+        kinds.dedup();
+        for kind in kinds {
+            report(kind, rows.iter().filter(|r| r.0 == kind).collect());
+        }
+        report("**All**", rows.iter().collect());
+        println!("\nNot at rank 1:\n\n| Kind | Query | Expected | Rank | Top result |\n|---|---|---|---|---|");
+        for m in &misses {
+            println!("{m}");
+        }
     }
 
     /// Full pipeline with the real models: index a folder, then search it.
@@ -423,7 +598,7 @@ mod tests {
             assert_eq!(r[0].file_name, "photo.jpg");
         }
 
-        let r = search(&db, embedder.clone(), "eggs", Some(&["pdf".to_string()]), 10).await.unwrap();
+        let r = search(&db, embedder.clone(), "eggs", Some(&["pdf".to_string()]), &[], 10).await.unwrap();
         assert!(r.iter().all(|x| x.file_type == "pdf"));
     }
 
@@ -493,11 +668,11 @@ mod tests {
 
         let mut worst_median = Duration::ZERO;
         for q in ["note_4821", "w17 w423", "budget for the team offsite in lisbon"] {
-            search(&db, embedder.clone(), q, None, 30).await.unwrap(); // warm caches
+            search(&db, embedder.clone(), q, None, &[], 30).await.unwrap(); // warm caches
             let mut times = Vec::new();
             for _ in 0..20 {
                 let s = Instant::now();
-                search(&db, embedder.clone(), q, None, 30).await.unwrap();
+                search(&db, embedder.clone(), q, None, &[], 30).await.unwrap();
                 times.push(s.elapsed());
             }
             times.sort();

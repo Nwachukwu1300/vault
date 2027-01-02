@@ -44,7 +44,7 @@ Short records of choices made during the local first rework. Newest at the botto
 ## Transcription: whisper-rs + symphonia, no sidecars (Phase 4)
 
 - **Whisper** is linked in through `whisper-rs 0.16` (whisper.cpp, Metal), with the `ggml-base.bin` model from the models dir. This replaces the rework doc's "bundle whisper-cli and ffmpeg as sidecars": there are no extra binaries to ship or sign, and no fetch script. Building needs `cmake`, which GitHub's macOS runners already have.
-- **Decoding** is done by `symphonia 0.6` (wav, mp3, AAC in m4a/mp4/mov), with a mono downmix and `rubato 5` FFT resampling to 16 kHz. This replaces ffmpeg. Known limit: HE-AAC isn't supported, so those files are recorded as failed and the queue moves on.
+- **Decoding** is done by `symphonia 0.6` (wav, mp3, AAC in m4a/mp4/mov, FLAC, Ogg Vorbis, AIFF), with a mono downmix and `rubato 5` FFT resampling to 16 kHz. This replaces ffmpeg. Anything symphonia can't read (such as ALAC) falls back to macOS `afconvert` (see roadmap item 3 below).
 - **Bounded memory:** audio is resampled to 16 kHz in 30-second blocks while decoding, transcription stops at 2 hours of audio, and sample rates outside 8 to 192 kHz (or changing mid-stream) are rejected. Before this, a long or malformed file could use gigabytes of RAM.
 - **Whisper is loaded per file, not cached.** A context kept alive until exit makes ggml's Metal teardown abort (`GGML_ASSERT` in `ggml-metal-device.m`), which would crash the app on quit. Loading takes well under a second, so it's small next to transcription.
 - **Verified:** speech made with macOS `say` was transcribed word for word from both WAV (44.1 kHz) and AAC/m4a, with segment timestamps.
@@ -101,6 +101,59 @@ Short records of choices made during the local first rework. Newest at the botto
 - **Location:** the real-model test is an ignored unit test inside the crate (`search::tests::fixtures_end_to_end`), not a file in `src-tauri/tests/`. In an integration test the library is built without `cfg(test)`, so PDF parsing would spawn `current_exe()`, which is the test binary, as the helper and fail. The helper itself is covered by `src-tauri/tests/pdf_helper.rs`. It is ignored by default because it needs the downloaded models.
 - **Fair queries:** none of the text fixtures contain "team" or "dinner", so the photo can only match "team dinner" by meaning. The README is left out of the indexed copy because it names the files and phrases.
 - **Assertions:** each query must put its file in the top 3 (the exact filename query must be first), with `page == Some(12)` for the PDF phrase and a `start_ms` for the transcript phrases.
+
+## OCR with Apple Vision (roadmap item 1)
+
+- **Vision, not Tesseract or a model download.** `VNRecognizeTextRequest` is built into macOS, runs on device, handles many languages and needs no extra download, so the app stays offline and the 690 MB model download doesn't grow. It's called from Rust through `objc2-vision`, the same `objc2` family Tauri already uses, so there's no Swift helper to build.
+- **OCR runs in a helper process too.** Rendering a hostile PDF (CoreGraphics) or decoding a hostile image (ImageIO) is as risky as parsing a PDF, so `--ocr <path>` (an image, 30 s timeout) and `--ocr <path> <pages>` (PDF pages, 30 s plus 5 s per page) run in a child process that is killed on timeout. Only pages with no text layer are OCR'd, up to 300 per file. If OCR fails, the pages that have text still index.
+- **Images:** ImageIO reads JPEG, PNG, WebP, HEIC, GIF, TIFF, BMP and camera RAW directly. The picture vector stays chunk 0 and OCR text is chunked and embedded after it, so search needs no changes. Lines below 0.5 confidence are dropped, and a result with fewer than 4 letters or digits is treated as noise (a sign in the background of a photo).
+- **Upgrade:** `SCHEMA_VERSION` 4. An index at version 3 isn't wiped. `force_reindex` marks only images and PDFs as out of date (mtime 0, empty hash), so the launch catch-up re-reads them while documents, audio and video (the slow part) are kept. Old chunks stay searchable until each file is redone.
+
+## Plain text formats (roadmap item 2)
+
+- **10 MB cap.** Plain-text folders are where logs, data dumps and lock files live. A 10 MB file is about 5,000 chunks, minutes of CPU embedding, so bigger ones fail with "Text file too large to index" instead of stalling the queue. Lock files and minified `.js` and `.css` are skipped outright as machine output. If users ask, index the first part of a big file instead.
+- **Binary and UTF-16 checks.** A NUL byte in the first 8 KB means the file isn't text (a binary file with a `.log` name, or a `.ts` video). A UTF-16 byte-order mark is checked first, because old Windows Notepad files are full of NUL bytes and would otherwise be rejected or read as garbage.
+- **Lenient `quick_xml` for HTML, not `textutil`.** `quick_xml` is already used for DOCX. `textutil` loads HTML through WebKit, which is slow and heavier than a parser for files from anywhere. Real HTML is rarely valid XML, so end-tag checks are off, a bare `&` is allowed and a parse error keeps the text read so far.
+- **Filter by category on the backend.** The frontend sends `category` ("documents", "images", ...) and `files::extensions` turns it into extensions, so the extension lists live only in `files.rs` and new formats show up under the Documents filter with no frontend change.
+- **No schema bump.** The launch catch-up queues every file that isn't stored yet, so newly supported files are indexed on the next launch.
+
+## More photo and audio formats (roadmap item 3)
+
+- **Photos through sips.** The `image` crate reads JPEG, PNG and WebP. HEIC, GIF, TIFF, BMP and camera RAW (DNG, CR2, NEF) go through `/usr/bin/sips`, already used for HEIC, which converts them to a temporary JPEG with macOS's own decoders (RAW through the system RAW engine, GIF as its first frame). No new dependency, and a bad file crashes `sips`, not Vault. OCR needed no change, since ImageIO reads all of these.
+- **Audio: symphonia first, afconvert as the fallback.** symphonia's `flac`, `ogg`, `vorbis` and `aiff` features cover those formats in-process. When symphonia can't read a file at all (ALAC has no decoder there; HE-AAC decodes as its AAC core layer, which loses the high band but is enough for speech), `transcription::decode_audio` runs `/usr/bin/afconvert` to make a 16 kHz mono WAV and decodes that. afconvert has no length limit, so it is watched while it runs and killed if its WAV passes the 2 hour cap (about 230 MB) or it takes over 5 minutes: a huge or crafted file can't fill the disk or hold the queue. Known limit: a fallback file over 2 hours fails instead of indexing its first 2 hours. Ogg Opus isn't decoded by either.
+- **Upgrade:** `SCHEMA_VERSION` 5. Files with new extensions were never indexed, so the launch catch-up finds them on its own. Audio that failed before (such as ALAC) was stored as failed and would never be retried, so `force_reindex(.., failed_only: true)` marks only failed `aac m4a mp4 mov` rows as out of date. Working audio and video are not transcribed again.
+
+## Version stacks (roadmap item 5)
+
+- **Grouped at search time, not stored.** Grouping runs over the candidates search already fetched (`limit * 4` per list), so there's no schema change, no `SCHEMA_VERSION` bump and no reindex. Versions of one document share words and meaning, so they almost always come back together. Known limit: a version that doesn't match the query at all isn't shown in the stack. If that matters, store a name key per file and look siblings up by it.
+- **Name first, then content.** Content alone would stack any two files on one topic, and names alone would stack every `notes.txt`. So a name match (version words stripped, nonempty) in a nearby folder (two steps at most) makes a candidate pair, and the contents have to agree: cosine of the summed chunk vectors ≥ 0.90, or word Jaccard ≥ 0.5. The summed vector points the same way as the mean, and it's computed only for files in candidate pairs, so a whole-file vector didn't need storing. Dates and plain numbers aren't stripped, so `IMG_4821` and `IMG_4822`, and monthly reports, stay apart.
+- **Exact duplicates ignore names and folders.** The same content hash is the same bytes, so those always stack and are labelled "Exact duplicate".
+- **Manual splits and merges live in the config**, as path pairs (`version_links`), not in LanceDB: there are only a handful, and the config already has a read and write path. A newer link for the same pair replaces the older one. Known limit: renaming a file drops its links; rewrite them in `move_path` if that bites.
+- **Newest leads.** The stack takes the rank of its best-matching member but shows the newest file, since that's usually the one you want to open.
+
+## Search quality eval (roadmap item 6)
+
+- **Public files, downloaded, not committed.** Real files test real extraction (Gutenberg's HTML, USGS PDF layouts, LibriVox recordings, Commons photos), and every one has a clear licence. They come to 155 MB, so `sources.tsv` pins each by URL and SHA256 and `fetch.sh` fails loudly if a source changes. Wikimedia throttles bulk downloads of original photos, so photos come as its standard 1280 px thumbnails, which is still more than the vision model uses.
+- **Strict hits.** A query names its file, and its page or moment when that's the point. A result on the right file but the wrong page counts as a miss, because jumping to the page is a feature Vault claims.
+- **Moments come from Vault's own transcripts.** No independent transcriber runs on this Mac. The expected moment is the middle of a chunk that no other chunk overlaps, so the check measures whether search lands on the right stretch of a recording, not Whisper's accuracy.
+- **Measure, don't gate.** The test asserts nothing about the scores. It needs the downloads and the models, so it can't run in CI, and a threshold would get loosened the first time it failed. The numbers go in the README instead.
+- **No search changes in this item.** The weak spots it found (photos ranked below text, underscores in file names) are left for a later change, so these numbers describe the search as it shipped.
+
+## More office formats (roadmap item 7)
+
+- **textutil for DOC, RTF and ODT, not a Rust parser.** macOS already ships a converter for all three, so there's no new dependency. It runs as a child process with a timeout, so a crafted file can hang or crash `textutil` but not Vault. The input format is pinned from the extension (`-format doc`). Left to sniff, `textutil` opens HTML renamed to `.doc` with WebKit, which can fetch remote images, so indexing a file could reveal your IP address to whoever made it.
+- **PPTX, XLSX and EPUB read straight from the zip** with `zip` and `quick_xml`, which DOCX already used. Order comes from the main part and its `.rels` (or the EPUB spine), not file names: PowerPoint keeps `slide1.xml` as the name of a slide that was moved to the end.
+- **The position goes in `page`.** Slide, sheet and chapter numbers reuse the existing page field, so search, the chunker and the index need no change. The preview panel picks the word ("Slide", "Sheet", "Chapter") from the file type.
+- **Size limits that hold for crafted files.** These formats are zips from anywhere, and a few kilobytes can inflate to gigabytes. There are four limits:
+  - **Per part:** each part is capped at 50 MB unpacked. The read itself is capped too, since a zip's declared size can lie.
+  - **Per document:** a whole document may unpack at most 200 MB, so a deck listing one huge slide a thousand times stops early. Bytes from a refused part count too. Parts and chapters listed twice (by path) are read once.
+  - **Text:** a document's text stops at the 10 MB plain-text limit, checked cell by cell in spreadsheets, where many cells can point at one huge shared string.
+  - **Child processes:** `textutil` and the PDF helper have their output capped as it arrives, and are killed past it. Their stderr is drained separately, so a chatty child can't stall.
+
+  DOCX now goes through the same checks.
+- **iWork: first page only for newer files.** Since 2013, Pages, Keynote and Numbers store text in Apple's private binary format. The only readable content is `preview.jpg` (page 1), so that gets OCR. iWork '09 files still carry `QuickLook/Preview.pdf` and are read in full. Exporting through the apps with AppleScript would read everything, but needs the apps installed and an Automation permission, so it was left out.
+- **`.key` is also a common name for private keys.** A PEM key isn't a zip, so it fails as "Not a valid KEY" without being read into the index.
+- **No schema bump.** Files with the new extensions were never stored, so the launch catch-up indexes them on its own.
 
 ## Distribution (unsigned for now)
 

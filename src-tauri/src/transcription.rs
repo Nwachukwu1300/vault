@@ -49,7 +49,7 @@ fn load_whisper() -> Result<WhisperContext, String> {
 pub async fn transcribe(path: &Path) -> Result<Vec<TranscriptSegment>, String> {
     let path = path.to_path_buf();
     tokio::task::spawn_blocking(move || {
-        let Some(samples) = decode_mono_16k(&path)? else {
+        let Some(samples) = decode_audio(&path)? else {
             return Ok(Vec::new());
         };
         run_whisper(&samples)
@@ -89,6 +89,57 @@ fn run_whisper(samples: &[f32]) -> Result<Vec<TranscriptSegment>, String> {
 
 /// Decode the default audio track to 16 kHz mono f32. `None` if the file has
 /// no audio track.
+/// Symphonia first; if it can't read the file (ALAC, anything else
+/// Core Audio knows), macOS's afconvert turns it into a 16 kHz mono wav.
+/// shortcut: afconvert can't stop early, so a fallback file over 2 hours fails
+/// instead of indexing its first 2 hours; convert in pieces with --offset if
+/// that matters.
+fn decode_audio(path: &Path) -> Result<Option<Vec<f32>>, String> {
+    let first = match decode_mono_16k(path) {
+        Err(e) => e,
+        ok => return ok,
+    };
+    let wav = std::env::temp_dir().join(format!("vault_audio_{}.wav", uuid::Uuid::new_v4()));
+    let child = std::process::Command::new("/usr/bin/afconvert")
+        .args(["-f", "WAVE", "-d", "LEI16@16000", "-c", "1"])
+        .arg(path)
+        .arg(&wav)
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .map_err(|e| format!("{first}; failed to run afconvert: {e}"))?;
+    // The 2 hour cap as 16-bit mono wav, plus room for the header.
+    let max_bytes = (MAX_SECONDS * WHISPER_RATE as usize * 2) as u64 + 4096;
+    let result = match wait_capped(child, &wav, max_bytes, std::time::Duration::from_secs(300)) {
+        Ok(()) => decode_mono_16k(&wav),
+        Err(e) => Err(format!("{first}; {e}")),
+    };
+    let _ = std::fs::remove_file(&wav);
+    result
+}
+
+/// afconvert has no length limit, so a huge or crafted file could fill the
+/// disk or hold the queue: kill it once `out` passes `max_bytes` or it runs
+/// past `timeout`.
+fn wait_capped(mut child: std::process::Child, out: &Path, max_bytes: u64, timeout: std::time::Duration) -> Result<(), String> {
+    let started = std::time::Instant::now();
+    let why = loop {
+        match child.try_wait() {
+            Ok(Some(status)) if status.success() => return Ok(()),
+            Ok(Some(status)) => return Err(format!("afconvert failed ({status})")),
+            Ok(None) if started.elapsed() > timeout => break "afconvert took too long".to_string(),
+            Ok(None) if std::fs::metadata(out).is_ok_and(|m| m.len() > max_bytes) => {
+                break "audio is too long (over 2 hours)".to_string()
+            }
+            Ok(None) => std::thread::sleep(std::time::Duration::from_millis(100)),
+            Err(e) => break format!("afconvert could not be watched: {e}"),
+        }
+    };
+    let _ = child.kill();
+    let _ = child.wait();
+    Err(why)
+}
+
 fn decode_mono_16k(path: &Path) -> Result<Option<Vec<f32>>, String> {
     let file = File::open(path).map_err(|e| format!("Failed to open media: {e}"))?;
     let mss = MediaSourceStream::new(Box::new(file), Default::default());
@@ -111,7 +162,7 @@ fn decode_mono_16k(path: &Path) -> Result<Option<Vec<f32>>, String> {
         .ok_or("Audio track has no codec parameters")?;
     let mut decoder = symphonia::default::get_codecs()
         .make_audio_decoder(params, &AudioDecoderOptions::default())
-        .map_err(|e| format!("Unsupported audio codec (HE-AAC is not supported): {e}"))?;
+        .map_err(|e| format!("Unsupported audio codec: {e}"))?;
 
     let mut out: Vec<f32> = Vec::new();
     let mut block: Vec<f32> = Vec::new();
@@ -177,6 +228,47 @@ fn resample(mono: &[f32], rate: u32) -> Result<Vec<f32>, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn wait_capped_kills_runaway_converters() {
+        let dir = tempfile::tempdir().unwrap();
+        let run = |name: &str, script: &str, max_bytes: u64, timeout_ms: u64| {
+            let out = dir.path().join(name);
+            let child = std::process::Command::new("/bin/sh").args(["-c", script, "sh"]).arg(&out).spawn().unwrap();
+            wait_capped(child, &out, max_bytes, std::time::Duration::from_millis(timeout_ms))
+        };
+        assert!(run("big", "exec yes > \"$1\"", 1_000_000, 30_000).unwrap_err().contains("too long (over 2 hours)"));
+        assert!(run("slow", "exec sleep 30", u64::MAX, 300).unwrap_err().contains("took too long"));
+        assert!(run("fails", "exit 3", u64::MAX, 30_000).unwrap_err().contains("failed"));
+        assert_eq!(run("ok", "echo hi > \"$1\"", 1_000_000, 30_000), Ok(()));
+    }
+
+    #[test]
+    fn decode_audio_reads_new_formats() {
+        let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("../tests/fixtures");
+        let dir = tempfile::tempdir().unwrap();
+        let mut files = vec![fixtures.join("voice_memo.ogg")];
+        for (name, args) in [
+            ("memo.flac", ["-f", "flac", "-d", "flac"]),
+            ("memo.aiff", ["-f", "AIFF", "-d", "BEI16"]),
+            ("memo_he.m4a", ["-f", "m4af", "-d", "aach@44100"]),
+        ] {
+            let p = dir.path().join(name);
+            let ok = std::process::Command::new("/usr/bin/afconvert")
+                .args(args)
+                .arg(fixtures.join("voice_memo.m4a"))
+                .arg(&p)
+                .status()
+                .unwrap()
+                .success();
+            assert!(ok, "afconvert failed for {name}");
+            files.push(p);
+        }
+        for p in &files {
+            let secs = decode_audio(p).unwrap().unwrap().len() as f32 / WHISPER_RATE as f32;
+            assert!((4.3..4.9).contains(&secs), "{p:?}: {secs} s");
+        }
+    }
 
     #[test]
     fn downmix_averages_channels() {
@@ -260,5 +352,17 @@ mod tests {
             assert!(lower.contains("budget") && lower.contains("thursday"), "{text}");
             assert!(segs[0].end_ms > segs[0].start_ms);
         }
+        // HE-AAC: symphonia decodes its AAC core layer, which is enough for speech.
+        let he = dir.path().join("speech_he.m4a");
+        let ok = std::process::Command::new("/usr/bin/afconvert")
+            .args(["-f", "m4af", "-d", "aach@44100"])
+            .arg(dir.path().join("speech.wav"))
+            .arg(&he)
+            .status()
+            .unwrap()
+            .success();
+        assert!(ok);
+        let text = transcribe(&he).await.unwrap().iter().map(|s| s.text.to_lowercase()).collect::<Vec<_>>().join(" ");
+        assert!(text.contains("budget") && text.contains("thursday"), "{text}");
     }
 }
