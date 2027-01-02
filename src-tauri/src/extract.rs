@@ -421,8 +421,11 @@ fn xlsx_sheets(path: &Path) -> Result<Extracted, String> {
     let mut total = 0;
     for (part, name) in ordered_parts(&mut zip, "xl/workbook.xml", "sheet")? {
         let rows = sheet_rows(&zip_text(&mut zip, &part)?, &shared, MAX_TEXT_BYTES as usize - total)?;
-        total += rows.len();
-        texts.push(if rows.trim().is_empty() { rows } else { format!("Sheet: {name}\n{rows}") });
+        let text = if rows.trim().is_empty() { String::new() } else { format!("Sheet: {name}\n{rows}") };
+        // Sheet names count too: a crafted workbook can make them huge.
+        total += text.len();
+        check_text_budget(total)?;
+        texts.push(text);
     }
     Ok(numbered(texts))
 }
@@ -443,7 +446,12 @@ fn shared_strings(xml: &str) -> Result<Vec<String>, String> {
             Event::End(e) => match e.local_name().as_ref() {
                 "t" => in_t = false,
                 "rPh" => in_phonetic = false,
-                "si" => out.push(std::mem::take(&mut current)),
+                "si" => {
+                    let s = std::mem::take(&mut current);
+                    // Blank cells skip the text budget, so many cells pointing at
+                    // one huge blank string must not copy it each time.
+                    out.push(if s.trim().is_empty() { String::new() } else { s });
+                }
                 _ => {}
             },
             Event::Text(t) if in_t && !in_phonetic => current.push_str(&t.xml10_content()),
@@ -656,7 +664,9 @@ fn html_text(html: &str) -> Result<String, String> {
 /// DOCX is a zip; the body text lives in `<w:t>` runs of `word/document.xml`.
 fn docx_text(path: &Path) -> Result<String, String> {
     let mut zip = open_zip(path)?;
-    runs_text(&zip_text(&mut zip, "word/document.xml")?, "w:t", "w:p")
+    let text = runs_text(&zip_text(&mut zip, "word/document.xml")?, "w:t", "w:p")?;
+    check_text_budget(text.len())?;
+    Ok(text)
 }
 
 /// Text of the `run` elements (`w:t` in Word, `a:t` in PowerPoint), a line
@@ -1010,6 +1020,31 @@ mod tests {
         let xml = format!("<worksheet><sheetData><row>{cells}</row></sheetData></worksheet>");
         assert_eq!(sheet_rows(&xml, &shared, 1_000_000).unwrap().len(), 200 * 1001);
         assert!(sheet_rows(&xml, &shared, 50_000).unwrap_err().contains("too large"));
+    }
+
+    #[test]
+    fn blank_shared_strings_keep_their_place_but_not_their_size() {
+        let xml = format!("<sst><si><t>{}</t></si><si><t>kiln</t></si></sst>", " ".repeat(1000));
+        assert_eq!(shared_strings(&xml).unwrap(), ["", "kiln"]);
+    }
+
+    #[test]
+    fn huge_sheet_names_and_docx_text_hit_the_text_budget() {
+        let dir = tempfile::tempdir().unwrap();
+        let huge = "x".repeat(MAX_TEXT_BYTES as usize + 1);
+        let xlsx = dir.path().join("names.xlsx");
+        write_zip(
+            &xlsx,
+            vec![
+                part("xl/workbook.xml", format!(r#"<workbook><sheets><sheet name="{huge}" r:id="r1"/></sheets></workbook>"#)),
+                part("xl/_rels/workbook.xml.rels", r#"<Relationships><Relationship Id="r1" Target="s1.xml"/></Relationships>"#),
+                part("xl/s1.xml", "<worksheet><sheetData><row><c><v>1</v></c></row></sheetData></worksheet>"),
+            ],
+        );
+        assert!(xlsx_sheets(&xlsx).err().unwrap().contains("too large"));
+        let docx = dir.path().join("huge.docx");
+        write_zip(&docx, vec![part("word/document.xml", format!("<w:p><w:r><w:t>{huge}</w:t></w:r></w:p>"))]);
+        assert!(docx_text(&docx).unwrap_err().contains("too large"));
     }
 
     #[test]
