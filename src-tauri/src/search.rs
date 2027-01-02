@@ -451,7 +451,7 @@ mod tests {
 
     /// Roadmap item 6: about 200 public files (fetched by tests/eval/fetch.sh)
     /// and the queries in tests/eval/queries.tsv. Prints Recall@1, Recall@5,
-    /// MRR and median latency as Markdown for the README. A hit must be the
+    /// MRR and median latency as Markdown for docs/search-quality.md. A hit must be the
     /// right file, on the right page and at the right moment when the query
     /// names them. The index is kept in files/.index, so re-runs only search.
     /// Set VAULT_EVAL_DUMP=<path> to write every chunk out for writing queries.
