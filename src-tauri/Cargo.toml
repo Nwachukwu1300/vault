@@ -1,6 +1,6 @@
 [package]
 name = "vault"
-version = "0.1.0"
+version = "0.2.0"
 description = "Find files on your Mac by describing what is inside them, fully on-device"
 authors = ["Nwachukwu1300"]
 license = "MIT"

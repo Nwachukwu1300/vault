@@ -54,7 +54,7 @@ Finder search only knows file names. You don't remember file names. You remember
 
 ### 1. Download and install
 
-1. Download `Vault_<version>_aarch64.dmg` from the [latest release](https://github.com/Nwachukwu1300/vault/releases/latest).
+1. Download `Vault.dmg` from the [latest release](https://github.com/Nwachukwu1300/vault/releases/latest).
 2. Open the `.dmg` and drag **Vault** into **Applications**.
 3. Eject the Vault disk image in Finder.
 
@@ -297,9 +297,9 @@ Planned work, in order. Each item names the files it touches so it can be picked
 <details>
 <summary><b>Releasing</b></summary>
 
-1. Bump `version` in `src-tauri/tauri.conf.json` and commit it to `main`.
-2. Tag and push: `git tag v0.2.0 && git push origin v0.2.0`. The tag must be `v` plus that version, or the workflow stops.
-3. `.github/workflows/release.yml` builds the app on GitHub's Apple Silicon runner and attaches `Vault_<version>_aarch64.dmg` to a **draft** release (about 40 minutes).
+1. Bump `version` in `src-tauri/tauri.conf.json` (and `package.json` and `Cargo.toml`, to match) and commit it to `main`.
+2. Tag and push: `git tag v0.3.0 && git push origin v0.3.0`. The tag must be `v` plus that version, or the workflow stops.
+3. `.github/workflows/release.yml` builds the app on GitHub's Apple Silicon runner and attaches `Vault.dmg` to a **draft** release (about 40 minutes).
 4. Check the draft on the Releases page, then click **Publish**.
 
 Releases are ad-hoc signed, not notarized. Adding the `APPLE_*` secrets listed in `release.yml` would make macOS open Vault with no warning at all.
