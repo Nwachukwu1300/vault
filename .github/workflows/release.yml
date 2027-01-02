@@ -48,6 +48,8 @@ jobs:
         with:
           tagName: ${{ github.ref_name }}
           releaseName: Vault ${{ github.ref_name }}
+          # no version in the name, so releases/latest/download/Vault.dmg always works
+          assetNamePattern: '[name][ext]'
           releaseDraft: true
           prerelease: false
           releaseBody: |
