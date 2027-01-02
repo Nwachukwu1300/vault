@@ -1,6 +1,6 @@
 # Search quality eval
 
-About 200 public files and about 100 queries, used to measure how well Vault finds things. The numbers are published in the main README.
+About 200 public files and about 100 queries, used to measure how well Vault finds things. The numbers are published in [`docs/search-quality.md`](../../docs/search-quality.md).
 
 ## Run it
 
